@@ -1,0 +1,130 @@
+import { z } from "zod";
+
+export const ProviderIdSchema = z.enum([
+  "openrouter",
+  "openai",
+  "anthropic",
+  "gemini",
+  "ollama",
+]);
+
+export type ProviderId = z.infer<typeof ProviderIdSchema>;
+
+export const PieceColorSchema = z.enum(["w", "b"]);
+export type PieceColor = z.infer<typeof PieceColorSchema>;
+
+export const GameStatusSchema = z.enum([
+  "active",
+  "checkmate",
+  "stalemate",
+  "draw_repetition",
+  "draw_insufficient",
+  "draw_fifty_move",
+  "draw_move_limit",
+]);
+export type GameStatus = z.infer<typeof GameStatusSchema>;
+
+export const MoveRequestSchema = z.object({
+  fen: z.string().min(10, "Valid FEN is required"),
+  pgn: z.string().optional().default(""),
+  provider: ProviderIdSchema,
+  model: z.string().min(1, "Model identifier is required"),
+  apiKey: z.string().optional(),
+  baseUrl: z.string().url().optional(),
+  skillMarkdown: z.string().optional(),
+  temperature: z.number().min(0).max(1.5).optional().default(0.2),
+  timeoutMs: z.number().min(5000).max(180000).optional().default(60000),
+});
+
+export type MoveRequest = z.infer<typeof MoveRequestSchema>;
+
+export interface AppliedMoveDetail {
+  san: string;
+  uci: string;
+  from: string;
+  to: string;
+  piece: string;
+  captured?: string;
+  promotion?: string;
+  flags: string;
+  /** Squares along the move path including origin & destination (e.g. ["c1","d2","e3"]) for 3D glow highlights */
+  pathSquares: string[];
+}
+
+export interface CapturedPieces {
+  /** White pieces that have been captured (rest on left/white side of tabletop) */
+  white: string[];
+  /** Black pieces that have been captured (rest on right/black side of tabletop) */
+  black: string[];
+}
+
+export interface MoveTelemetry {
+  provider: ProviderId;
+  model: string;
+  latencyMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedCostUsd: number;
+}
+
+export interface MoveResponse {
+  move: AppliedMoveDetail;
+  thought: string;
+  nextFen: string;
+  nextPgn: string;
+  turn: PieceColor;
+  status: GameStatus;
+  winner: PieceColor | "draw" | null;
+  inCheck: boolean;
+  capturedPieces: CapturedPieces;
+  legalMoveCount: number;
+  telemetry: MoveTelemetry;
+}
+
+export interface ModelPreset {
+  id: string;
+  label: string;
+  shortName: string;
+  provider: ProviderId;
+  modelId: string;
+  costPer1MInputUsd: number;
+  costPer1MOutputUsd: number;
+}
+
+export interface SkillPreset {
+  id: string;
+  name: string;
+  filename: string;
+  content: string;
+}
+
+export interface MatchRecord {
+  id: string;
+  createdAt: string;
+  whiteModelId: string;
+  blackModelId: string;
+  whiteLabel: string;
+  blackLabel: string;
+  skillName: string;
+  result: "1-0" | "0-1" | "1/2-1/2";
+  status: GameStatus;
+  plies: number;
+  pgn: string;
+  whiteAvgLatencyMs: number;
+  blackAvgLatencyMs: number;
+  whiteAcpl?: number;
+  blackAcpl?: number;
+  totalCostUsd: number;
+}
+
+export interface LeaderboardEntry {
+  modelId: string;
+  label: string;
+  elo: number;
+  games: number;
+  wins: number;
+  draws: number;
+  losses: number;
+  avgAcpl: number | null;
+  avgLatencyMs: number;
+}
