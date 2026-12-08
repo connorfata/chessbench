@@ -2,6 +2,7 @@
 
 import { useMemo } from "react";
 import * as THREE from "three";
+import { knightEyes, knightHead, knightMane } from "./knight";
 
 // Half-profiles (radius, height) in square units, turned on a lathe. Same shapes
 // as the Paper design render.
@@ -35,37 +36,6 @@ const KNIGHT_BASE: Profile = [
 const lathe = (profile: Profile) =>
   new THREE.LatheGeometry([new THREE.Vector2(0, 0), ...profile.map(([r, h]) => new THREE.Vector2(r, h))], 40);
 
-// Smoothly curved Staunton knight head silhouette (facing -x) with deep rounded bevels.
-function knightHead() {
-  const shape = new THREE.Shape();
-  shape.moveTo(0.18, 0.15);
-  // Sweeping arched back & mane
-  shape.bezierCurveTo(0.24, 0.30, 0.26, 0.50, 0.16, 0.68);
-  shape.bezierCurveTo(0.11, 0.76, 0.04, 0.81, -0.01, 0.87);
-  // Pointed Staunton ear & crown
-  shape.quadraticCurveTo(-0.04, 0.89, -0.06, 0.80);
-  // Brow & bridge of nose
-  shape.bezierCurveTo(-0.12, 0.77, -0.19, 0.71, -0.27, 0.62);
-  // Sculpted muzzle & nostril curve
-  shape.bezierCurveTo(-0.33, 0.56, -0.34, 0.49, -0.27, 0.47);
-  // Jawline & tucked throat
-  shape.bezierCurveTo(-0.20, 0.46, -0.13, 0.48, -0.08, 0.43);
-  shape.bezierCurveTo(-0.14, 0.35, -0.19, 0.25, -0.19, 0.15);
-  shape.closePath();
-
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: 0.12,
-    curveSegments: 24,
-    bevelEnabled: true,
-    bevelSize: 0.06,
-    bevelThickness: 0.075,
-    bevelSegments: 8,
-  });
-  geo.translate(0, 0, -0.06);
-  geo.computeVertexNormals();
-  return geo;
-}
-
 export function usePieceGeometries() {
   return useMemo(
     () => ({
@@ -76,6 +46,8 @@ export function usePieceGeometries() {
       k: lathe(PROFILES.k),
       nBase: lathe(KNIGHT_BASE),
       nHead: knightHead(),
+      nMane: knightMane(),
+      nEyes: knightEyes(),
       crossV: new THREE.BoxGeometry(0.05, 0.2, 0.05),
       crossH: new THREE.BoxGeometry(0.16, 0.05, 0.05),
     }),
@@ -113,6 +85,8 @@ export function PieceMesh({
       <group rotation={[0, color === "w" ? 0 : Math.PI, 0]}>
         <mesh geometry={geos.nBase} material={mat} castShadow receiveShadow />
         <mesh geometry={geos.nHead} material={mat} castShadow receiveShadow />
+        <mesh geometry={geos.nMane} material={mat} castShadow receiveShadow />
+        <mesh geometry={geos.nEyes} material={mat} />
       </group>
     );
   }
