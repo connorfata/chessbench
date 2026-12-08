@@ -13,6 +13,7 @@ import {
   type Clocks,
   type SideTotals,
 } from "@/lib/match";
+import { openingById, pickOpening, playOpening, type Opening } from "@/lib/openings";
 import { appendMatch, loadMatches, type Pick } from "@/lib/storage";
 import type {
   AppliedMoveDetail,
@@ -25,6 +26,7 @@ import type {
 } from "@/lib/types";
 
 export interface PlayedMove {
+  /** The ply in the whole game, book moves included: 7 is White's 4th move. */
   ply: number;
   color: PieceColor;
   san: string;
@@ -66,6 +68,10 @@ export interface MatchState {
   phase: "idle" | "playing" | "over";
   white: Pick | null;
   black: Pick | null;
+  /** The book opening the game started from. */
+  opening: Opening | null;
+  /** The book moves (SAN), played before either model was asked. */
+  book: string[];
   fen: string;
   pgn: string;
   turn: PieceColor;
@@ -87,6 +93,8 @@ const initial: MatchState = {
   phase: "idle",
   white: null,
   black: null,
+  opening: null,
+  book: [],
   fen: STARTING_FEN,
   pgn: "",
   turn: "w",
@@ -156,6 +164,9 @@ async function askStreamed(
   return null;
 }
 
+/** A new match avoids the openings of this many recent matches. */
+const RECENT_OPENINGS = 12;
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export function useMatch(apiKey: string) {
@@ -181,6 +192,7 @@ export function useMatch(apiKey: string) {
         white: s.white,
         black: s.black,
         skillName: "default-chess-skill",
+        opening: s.opening,
         winner,
         status,
         plies,
@@ -278,7 +290,7 @@ export function useMatch(apiKey: string) {
           const moves = [
             ...s.moves,
             {
-              ply: s.moves.length + 1,
+              ply: s.book.length + s.moves.length + 1,
               color: side,
               san: data.move.san,
               thought: data.thought,
@@ -367,13 +379,35 @@ export function useMatch(apiKey: string) {
     void playTurn(token.current);
   }, [state.phase, state.fen, playTurn]);
 
-  const start = useCallback((white: Pick, black: Pick, keyOverride?: string) => {
+  /**
+   * Starts a match from a book opening: the one given (a rematch replays it with
+   * colours swapped), or a random one not played in the last few matches.
+   */
+  const start = useCallback((white: Pick, black: Pick, keyOverride?: string, openingId?: string) => {
     if (typeof keyOverride === "string") apiKeyRef.current = keyOverride;
     token.current += 1;
     inFlight.current = null;
     totals.current = { w: { moves: 0, thinkMs: 0 }, b: { moves: 0, thinkMs: 0 } };
     cost.current = 0;
-    setState({ ...initial, phase: "playing", white, black, turnStartedAt: performance.now() });
+    const recent = loadMatches()
+      .slice(-RECENT_OPENINGS)
+      .map((m) => m.openingId)
+      .filter((id): id is string => !!id);
+    const opening = openingById(openingId) ?? pickOpening(recent);
+    const book = playOpening(opening);
+    setState({
+      ...initial,
+      phase: "playing",
+      white,
+      black,
+      opening,
+      book: opening.moves,
+      fen: book.fen,
+      pgn: book.pgn,
+      lastMove: book.moves[book.moves.length - 1] ?? null,
+      captured: book.captured,
+      turnStartedAt: performance.now(),
+    });
   }, []);
 
   const stop = useCallback(() => {

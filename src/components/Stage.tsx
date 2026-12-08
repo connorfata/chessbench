@@ -3,8 +3,9 @@
 import { Chess } from "chess.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatUsd } from "@/lib/catalog";
-import { CLOCK_MS, formatClock } from "@/lib/match";
-import { isFinished, mentionedMoves, moveSegments, partialJsonString, toBubbles } from "@/lib/thinking";
+import { CLOCK_MS, formatClock, withOpening } from "@/lib/match";
+import { converse, said, type Said, type Track, type Voice } from "@/lib/speech";
+import { mentionedMoves, moveSegments, partialJsonString, toBubbles } from "@/lib/thinking";
 import type { GameStatus, PieceColor } from "@/lib/types";
 import { LabLogo, useEscape, useNow } from "./Hud";
 import type { MatchState, PlayedMove } from "./useMatch";
@@ -56,6 +57,33 @@ const lastMoveBy = (moves: PlayedMove[], side: PieceColor) => {
   return null;
 };
 
+/**
+ * What each side is saying right now, paced for reading (see lib/speech): the side
+ * on turn from its live answer, the other from its last move. `floor` is the side
+ * to show when there's only room for one (narrow screens).
+ */
+export function useConversation(state: MatchState): { w: Voice; b: Voice; floor: PieceColor | null } {
+  const tracks = useRef<{ w: Track | null; b: Track | null }>({ w: null, b: null });
+  const pending = useRef(false);
+  const now = useNow(state.phase === "playing" || pending.current);
+  const plies = state.book.length + state.moves.length;
+  const sayFor = (side: PieceColor): Said | null => {
+    if (state.phase === "playing" && state.turn === side) {
+      const text = state.live?.side === side ? partialJsonString(state.live.content, "analysis") : "";
+      return said(plies + 1, text, true);
+    }
+    const m = lastMoveBy(state.moves, side);
+    return m ? said(m.ply, m.analysis || m.thought, false) : null;
+  };
+  const r = converse(tracks.current, { w: sayFor("w"), b: sayFor("b") }, now);
+  tracks.current = r.tracks;
+  pending.current = r.pending;
+  const talking = (["w", "b"] as const).filter((side) => !r.voices[side].dim && r.voices[side].bubbles.length > 0);
+  const floor =
+    talking.length === 1 ? talking[0] : state.phase === "playing" ? state.turn : (talking[0] ?? null);
+  return { ...r.voices, floor };
+}
+
 /* ---------- top bar ---------- */
 
 export function TopBar({
@@ -72,15 +100,17 @@ export function TopBar({
   onNewMatch: () => void;
 }) {
   const started = state.phase !== "idle" || state.moves.length > 0;
-  const fullMoves = Math.max(1, Math.ceil(state.moves.length / 2));
+  const fullMoves = Math.max(1, Math.ceil((state.book.length + state.moves.length) / 2));
   const spent = formatUsd(state.costUsd, "$0.00");
+  const plies = state.book.length + state.moves.length;
+  const opening = state.opening ? `${state.opening.name} · ` : "";
   const meta = !started
     ? "5 min each side"
     : state.phase === "playing"
-      ? `Move ${Math.floor(state.moves.length / 2) + 1} · 5 min each · ${spent} so far`
+      ? `${opening}Move ${Math.floor(plies / 2) + 1} · 5 min each · ${spent} so far`
       : state.phase === "over"
-        ? `Final · ${fullMoves} moves · ${spent}`
-        : `Stopped · ${spent} spent`;
+        ? `${opening}Final · ${fullMoves} moves · ${spent}`
+        : `${opening}Stopped · ${spent} spent`;
   return (
     <header className="topbar">
       <div className="wordmark">
@@ -128,13 +158,19 @@ function Bubble({ text, candidates }: { text: string; candidates: string[] }) {
 export function PlayerSide({
   side,
   state,
+  voice,
+  floor,
   review,
   candidates,
   width,
 }: {
   side: PieceColor;
   state: MatchState;
-  /** The ply being looked back at, or null for live. */
+  /** What it's saying now, paced (from useConversation). */
+  voice: Voice;
+  /** The one side shown when there's only room for one. */
+  floor: boolean;
+  /** The move being looked back at (1-based, into state.moves), or null for live. */
   review: number | null;
   candidates: string[];
   width: number;
@@ -153,31 +189,36 @@ export function PlayerSide({
   const live = onTurn && review === null;
 
   let status = "";
-  if (onTurn) status = retry ? "asking again" : `thinking ${formatClock(thinkingMs)}`;
+  if (onTurn) status = retry ? "asking again" : "to move";
   else if (state.phase === "over") status = state.result?.winner === side ? "won" : state.result?.winner === "draw" ? "draw" : "lost";
   else if (playing) status = "waiting";
 
-  // What it says: live while it's thinking, the move being reviewed, or its last move.
+  // What it says: the move being reviewed in full, or what it's saying now, paced.
   let bubbles: string[] = [];
   let played: PlayedMove | null = null;
   let dim = false;
   let typing = false;
+  let silent = false;
   if (review !== null) {
     const m = state.moves[review - 1];
     if (m && m.color === side) {
       bubbles = toBubbles(m.analysis || m.thought);
       played = m;
     }
-  } else if (live) {
-    bubbles = toBubbles(liveAnalysis(state)).slice(-4);
-    typing = !retry && (bubbles.length === 0 || isFinished(bubbles[bubbles.length - 1]));
   } else {
-    played = lastMoveBy(state.moves, side);
-    if (played) bubbles = toBubbles(played.analysis || played.thought).slice(-3);
-    dim = true;
+    ({ bubbles, dim, typing, silent } = voice);
+    if (retry) typing = silent = false;
+    if (!onTurn) played = lastMoveBy(state.moves, side);
   }
 
-  const classes = ["side", side === "w" ? "left" : "right", live ? "to-move" : "", dim ? "dim" : "", review !== null && played ? "review" : ""];
+  const classes = [
+    "side",
+    side === "w" ? "left" : "right",
+    live ? "to-move" : "",
+    dim ? "dim" : "",
+    review !== null && played ? "review" : "",
+    review === null && floor ? "floor" : "",
+  ];
   return (
     <section className={classes.filter(Boolean).join(" ")} style={{ width }} aria-label={`${sideName(side)}: ${pick.label}`}>
       <div className="player">
@@ -208,8 +249,16 @@ export function PlayerSide({
             )}
           </div>
         )}
+        {silent && (
+          <div className="bubble typing thinking">
+            <i />
+            <i />
+            <i />
+            <span className="tnum">thinking {formatClock(thinkingMs)}</span>
+          </div>
+        )}
         {typing && (
-          <div className="bubble typing" aria-label="Thinking">
+          <div className="bubble typing" aria-label="Still talking">
             <i />
             <i />
             <i />
@@ -341,19 +390,31 @@ export function MovesDrawer({
     list.current?.scrollTo({ top: list.current.scrollHeight });
   }, [state.moves.length]);
 
-  const rows: { n: number; w?: PlayedMove; b?: PlayedMove }[] = [];
-  for (const m of state.moves) {
-    const n = Math.ceil(m.ply / 2);
-    if (!rows[n - 1]) rows[n - 1] = { n };
-    rows[n - 1][m.color] = m;
-  }
+  // One row per full move: book moves first (played before either model was asked), then the models'.
+  type Cell = { book: string } | { played: PlayedMove; index: number };
+  const rows: { n: number; w?: Cell; b?: Cell }[] = [];
+  const put = (ply: number, cell: Cell) => {
+    const n = Math.ceil(ply / 2);
+    rows[n - 1] ??= { n };
+    rows[n - 1][ply % 2 === 1 ? "w" : "b"] = cell;
+  };
+  state.book.forEach((san, i) => put(i + 1, { book: san }));
+  state.moves.forEach((m, i) => put(m.ply, { played: m, index: i + 1 }));
   const thinking = state.phase === "playing" ? state.turn : null;
   if (thinking === "w") rows.push({ n: rows.length + 1 });
 
-  const cell = (m: PlayedMove | undefined, side: PieceColor, n: number) => {
-    if (m) {
+  const cell = (c: Cell | undefined, side: PieceColor, n: number) => {
+    if (c && "book" in c) {
       return (
-        <button className={`move-cell ${review === m.ply ? "on" : ""}`} onClick={() => onPick(m.ply)} aria-label={`Show ${moveLabel(m.ply, m.color, m.san)}`}>
+        <span className="move-cell book" title="Book move: the opening, played before either model was asked">
+          <span className="san">{c.book}</span>
+        </span>
+      );
+    }
+    if (c) {
+      const m = c.played;
+      return (
+        <button className={`move-cell ${review === c.index ? "on" : ""}`} onClick={() => onPick(c.index)} aria-label={`Show ${moveLabel(m.ply, m.color, m.san)}`}>
           <span className="san">{m.san}</span>
           <span className="t">{took(m.thinkMs)}</span>
         </button>
@@ -375,13 +436,17 @@ export function MovesDrawer({
   return (
     <aside className="drawer" aria-label="Moves">
       <div className="drawer-head">
-        <h2>Moves</h2>
+        <div className="drawer-title">
+          <h2>Moves</h2>
+          {state.opening && <span className="opening-name">{state.opening.name}</span>}
+        </div>
         <div className="row-actions">
           {state.pgn && (
             <button
               className="pill"
               onClick={() => {
-                void navigator.clipboard.writeText(state.pgn).then(() => {
+                const pgn = state.opening ? withOpening(state.pgn, state.opening.name) : state.pgn;
+                void navigator.clipboard.writeText(pgn).then(() => {
                   setCopied(true);
                   setTimeout(() => setCopied(false), 1400);
                 });
@@ -420,7 +485,7 @@ export function MovesDrawer({
           </div>
         ))}
       </div>
-      {rows.length > 0 && <p className="drawer-hint">Tap a move to see the board and what the model said at that point.</p>}
+      {rows.length > 0 && <p className="drawer-hint">{state.book.length > 0 ? "Grey moves are the book opening. " : ""}Tap a move to see the board and what the model said at that point.</p>}
     </aside>
   );
 }

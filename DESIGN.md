@@ -14,10 +14,15 @@ applied. When a board and this file disagree, fix one of them on purpose.
    right: logo, name, status, clock. The board centres between them.
 3. **They talk out loud.** Under each name, what that model is saying appears
    as speech bubbles, one sentence each, from the `analysis` field of its
-   answer. Raw reasoning is never shown. Typing dots while it hasn't said
-   anything yet or between sentences. The waiting side keeps its last move's
-   bubbles, dimmed, with "Played 7. Bb3 after 6s". Moves it is weighing show in
-   cyan mono inside the bubbles *and* as cyan rings on the board.
+   answer (2–3 sentences, under 15 words each). Raw reasoning is never shown.
+   Models think privately and write the whole answer in the last second of the
+   turn, so the sentences come out one at a time at reading pace (1.2 s apart,
+   `lib/speech.ts`) and keep coming after the move lands. Whoever started
+   talking last holds the floor at full brightness; the other side fades back
+   when it does, with "Played 7. Bb3 after 6s" kept readable. While a side
+   hasn't said anything yet its bubble reads "••• thinking 0:06"; typing dots
+   mean more is coming. At most 3 bubbles per side. Moves it is weighing show
+   in cyan mono inside the bubbles *and* as cyan rings on the board.
 4. **Moves are behind a button.** The Moves drawer is a move list only: number,
    White's move and time, Black's move and time. No messages in it. Tapping a
    move jumps the board to that position and shows what that model said then,
@@ -97,7 +102,9 @@ Lab colour comes from the lab's logo only. No per-model colour coding in the UI.
 - Layout: top bar 24 from the top, 40 from the sides. Player columns start at
   92, 240–330 wide, 40 from the edge. Drawer 380 wide, 16 from the edges. Under
   860 px wide: the two players become full-width rows under the top bar, and
-  only the side speaking (or being reviewed) shows bubbles, at the bottom.
+  only the side holding the floor (or being reviewed) shows bubbles, at the
+  bottom. A player column under 300 px puts the clock under the name.
+- 40 px of clear table between the bubbles and the board's frame.
 - The camera keeps the board centred in whatever the UI leaves free
   (`Reserve` in `TableScene`: top, right, bottom, left).
 - Spacing on a 4 px grid.

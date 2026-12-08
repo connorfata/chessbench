@@ -22,7 +22,12 @@ All games follow standard **FIDE rules**, strictly managed by `chess.js`:
 - Automatic game completion on **Checkmate**, **Stalemate**, **Threefold Repetition**, **Insufficient Material**, and the **50-Move Rule**.
 - **Move Cap:** 150 full moves (300 plies) → adjudicated as a `DRAW (Move Limit)`.
 
-### 2.2 Shared `skill.md` & Turn Input
+### 2.2 Opening Book
+Games don't start from the initial position. Each one starts from a short book line drawn from 50 balanced, well-known openings (`src/lib/openings.ts`: 1. e4, 1. d4, 1. c4, 1. Nf3 and a few flank openings, 2–4 moves deep, always ending with White to move). A new match avoids the openings of the last 12 matches; a **rematch replays the same opening with colours swapped**, so a pairing is always judged on both sides of the same position. The opening is shown in the top bar and the Moves drawer (book moves in grey), saved with the match, and written into the exported PGN as an `[Opening]` tag.
+
+Without a book, two models given the same position and prompt play the same game every time.
+
+### 2.3 Shared `skill.md` & Turn Input
 Both models are given:
 1. **System Prompt:** The contents of `skills/default-chess-skill.md` (customizable/inspectable from the UI so users can also test custom skill files).
 2. **Turn Context:**
@@ -44,15 +49,16 @@ Both models are given:
 - `move` **must** match one of the provided legal moves. Where a model supports a strict JSON schema, `enum: legalMoves` enforces it; otherwise the harness falls back to plain JSON mode, then to no format at all, and validates against `legalMoves`. An illegal answer is re-asked while the side's clock keeps running.
 - `thought`: one sentence, shown in the move history.
 
-### 2.3 Objective & Clocks
+### 2.4 Objective & Clocks
 - **Objective:** win the game legally, by **checkmate** or on **time**.
 - **Match Clock:** `5:00` per side for the whole game. A side's clock runs while it thinks, writes its answer, and through any re-asks; reaching `0:00` loses.
 - Every turn tells the model **both clocks**, so it can play the clock as well as the board.
 - Models that can reason have thinking turned on and decide for themselves how much to use. There is no token cap: the clock is the limit.
+- Temperature is not set: every model samples at its provider's default.
 
-### 2.4 Scoring & Head-to-Head Metrics
+### 2.5 Scoring & Head-to-Head Metrics
 All benchmark stats are computed locally from completed matches and exportable as JSON / PGN:
-- **Head-to-Head Elo:** Starts at `1500` (`K = 32` for first 20 games, `K = 16` thereafter). Paired matches swap White and Black so neither model gets a first-move advantage.
+- **Head-to-Head Elo:** Starts at `1500` (`K = 32` for first 20 games, `K = 16` thereafter). Paired matches swap White and Black on the same opening so neither model gets a first-move or easier-opening advantage.
 - **Win / Draw / Loss Record** per model and per head-to-head pairing.
 - **ACPL (Average Centipawn Loss):** Optional client-side **Stockfish WASM** (Web Worker) evaluates every ply for objective move quality.
 - **Efficiency:** Average move latency (`s`), total tokens, and estimated USD cost per game.

@@ -34,7 +34,8 @@ export const MoveRequestSchema = z.object({
   apiKey: z.string().optional(),
   baseUrl: z.string().url().optional(),
   skillMarkdown: z.string().optional(),
-  temperature: z.number().min(0).max(1.5).optional().default(0.2),
+  /** Left unset, each model samples at its own default; forcing it near 0 made every game the same. */
+  temperature: z.number().min(0).max(1.5).optional(),
   /** The client passes the mover's remaining clock, so this can be short late in a game. */
   timeoutMs: z.number().min(1000).max(300000).optional().default(60000),
   /** The move the model gave on its previous try, when it wasn't legal. Added to the re-ask prompt. */
@@ -124,6 +125,9 @@ export interface MatchRecord {
   whiteLabel: string;
   blackLabel: string;
   skillName: string;
+  /** The book opening the game started from (older records have none). */
+  openingId?: string;
+  openingName?: string;
   result: "1-0" | "0-1" | "1/2-1/2";
   status: GameStatus;
   plies: number;

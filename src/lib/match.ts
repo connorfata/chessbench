@@ -35,6 +35,7 @@ export function buildMatchRecord(params: {
   white: { id: string; label: string };
   black: { id: string; label: string };
   skillName: string;
+  opening?: { id: string; name: string } | null;
   winner: PieceColor | "draw";
   status: GameStatus;
   plies: number;
@@ -52,14 +53,20 @@ export function buildMatchRecord(params: {
     whiteLabel: params.white.label,
     blackLabel: params.black.label,
     skillName: params.skillName,
+    ...(params.opening ? { openingId: params.opening.id, openingName: params.opening.name } : {}),
     result: resultFor(params.winner),
     status: params.status,
     plies: params.plies,
-    pgn: params.pgn,
+    pgn: params.opening ? withOpening(params.pgn, params.opening.name) : params.pgn,
     whiteAvgLatencyMs: avg(params.totals.w),
     blackAvgLatencyMs: avg(params.totals.b),
     totalCostUsd: Number(params.costUsd.toFixed(6)),
   };
+}
+
+/** Adds an [Opening] tag so exported games say which book line they started from. */
+export function withOpening(pgn: string, name: string): string {
+  return `[Opening "${name.replace(/"/g, "'")}"]\n\n${pgn}`;
 }
 
 /** OpenRouter names look like "Anthropic: Claude Opus 4.5"; the board shows the part after the colon. */

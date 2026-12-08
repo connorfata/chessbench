@@ -4,7 +4,7 @@ import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Reserve } from "@/components/board/TableScene";
 import { Leaderboard, NewMatch } from "@/components/Hud";
-import { MovesDrawer, PlayerSide, ResultDock, ReviewDock, TopBar, useCandidates } from "@/components/Stage";
+import { MovesDrawer, PlayerSide, ResultDock, ReviewDock, TopBar, useCandidates, useConversation } from "@/components/Stage";
 import { useMatch } from "@/components/useMatch";
 import { buildLeaderboard } from "@/lib/elo";
 import {
@@ -48,7 +48,8 @@ function layoutFor(w: number, h: number, matchShown: boolean, drawerOpen: boolea
   const sideWidth = Math.round(Math.max(240, Math.min(330, (w - 680) / 2 - EDGE)));
   if (drawerOpen) return { reserve: { ...NONE, right: DRAWER + 32 }, sideWidth };
   if (!matchShown) return { reserve: NONE, sideWidth };
-  const side = sideWidth + EDGE + 16;
+  // Leave a clear gap between the bubbles and the board's frame.
+  const side = sideWidth + EDGE + 40;
   return { reserve: { top: 0, right: side, bottom: 0, left: side }, sideWidth };
 }
 
@@ -62,6 +63,7 @@ export default function HomePage() {
   const [sceneReady, setSceneReady] = useState(false);
   const { state, start, stop } = useMatch(apiKey);
   const candidates = useCandidates(state);
+  const talk = useConversation(state);
   const matchShown = state.phase !== "idle" || state.moves.length > 0;
   const { w, h } = useViewport();
   const { reserve, sideWidth } = layoutFor(w, h, matchShown, drawerOpen);
@@ -82,7 +84,7 @@ export default function HomePage() {
     [overlay]
   );
 
-  const begin = (white: Pick, black: Pick, key: string) => {
+  const begin = (white: Pick, black: Pick, key: string, openingId?: string) => {
     saveOpenRouterKey(key);
     savePicks(white, black);
     setApiKey(key);
@@ -90,7 +92,7 @@ export default function HomePage() {
     setOverlay(null);
     setDrawerOpen(false);
     setReview(null);
-    start(white, black, key);
+    start(white, black, key, openingId);
   };
 
   const newMatch = () => {
@@ -138,8 +140,8 @@ export default function HomePage() {
 
       {matchShown && !drawerOpen && (
         <>
-          <PlayerSide side="w" state={state} review={review} candidates={candidates.sans} width={sideWidth} />
-          <PlayerSide side="b" state={state} review={review} candidates={candidates.sans} width={sideWidth} />
+          <PlayerSide side="w" state={state} voice={talk.w} floor={talk.floor === "w"} review={review} candidates={candidates.sans} width={sideWidth} />
+          <PlayerSide side="b" state={state} voice={talk.b} floor={talk.floor === "b"} review={review} candidates={candidates.sans} width={sideWidth} />
         </>
       )}
 
@@ -151,8 +153,8 @@ export default function HomePage() {
       {dock === "result" && !drawerOpen && (
         <ResultDock
           state={state}
-          // Every pairing plays both colours: the rematch swaps sides.
-          onRematch={() => state.white && state.black && begin(state.black, state.white, apiKey)}
+          // Every pairing plays both colours: the rematch replays the same opening with sides swapped.
+          onRematch={() => state.white && state.black && begin(state.black, state.white, apiKey, state.opening?.id)}
           onNewMatch={newMatch}
         />
       )}

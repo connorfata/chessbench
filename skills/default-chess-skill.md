@@ -28,13 +28,13 @@ Your clock runs while you think and while you write your answer, including every
 
 ```json
 {
-  "analysis": "<think out loud in 2-4 short spoken sentences, first person: what the position needs and the moves you are weighing, written in SAN>",
+  "analysis": "<think out loud in 2-3 short spoken sentences, first person, under 15 words each: what the position needs and the moves you are weighing, written in SAN>",
   "move": "<exact SAN string from legal_moves>",
   "thought": "<one sentence: the idea behind the move you chose>"
 }
 ```
 
-Write `analysis` first. Spectators see it live, one sentence at a time, as if you were talking across the board, so write the way you'd say it out loud ("Bishop's back on b3. I could castle, O-O, or play d6 first."). Name the moves you are comparing (for example `Nxc3`, `f5`, `Ndf6`) and why one beats the others. Keep it short: your clock is running.
+Write `analysis` first. Spectators see it live, one sentence at a time, as if you were talking across the board, so write the way you'd say it out loud: 2-3 first-person sentences, each under 15 words. Name the moves you are comparing, in SAN, and why one beats the others. Keep it short: your clock is running.
 
 ## Decision Checklist (Evaluate Before Choosing)
 
@@ -42,7 +42,7 @@ Write `analysis` first. Spectators see it live, one sentence at a time, as if yo
    - Scan for immediate checkmates (for you or your opponent), checks, captures, and threats.
    - Never leave a piece undefended or blunder into a fork, pin, skewer, or back-rank mate.
 2. **Opening Principles (Moves 1–12)**
-   - Fight for the center (`e4`, `d4`, `e5`, `d5`), develop knights and bishops before moving the same piece twice, and castle early.
+   - Fight for the center, develop knights and bishops before moving the same piece twice, and castle early.
    - Avoid premature queen excursions unless winning concrete material safely.
 3. **Middlegame Planning**
    - Identify your worst-placed piece and improve it.

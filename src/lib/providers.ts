@@ -9,7 +9,8 @@ export interface ProviderCallParams {
   systemPrompt: string;
   userPrompt: string;
   legalMoves: string[];
-  temperature: number;
+  /** Unset means the provider's default. */
+  temperature?: number;
   timeoutMs: number;
   /**
    * Let models that can reason think before answering, as much as they judge worth it.

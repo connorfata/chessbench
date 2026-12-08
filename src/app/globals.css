@@ -359,6 +359,7 @@ p {
   display: flex;
   flex-direction: column;
   gap: 18px;
+  container-type: inline-size;
 }
 
 .side.left {
@@ -458,8 +459,13 @@ p {
   align-items: flex-end;
 }
 
-.side.dim .bubbles {
+/* the side that spoke before the other one started: faded back, its "Played" line stays readable */
+.side.dim .bubble {
   opacity: 0.62;
+}
+
+.bubble {
+  transition: opacity 400ms ease;
 }
 
 .bubble {
@@ -521,6 +527,18 @@ p {
   animation-delay: 0.3s;
 }
 
+.bubble.thinking {
+  align-items: center;
+  padding: 10px 16px 10px 14px;
+}
+
+.bubble.thinking span {
+  margin-left: 6px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--text-2);
+}
+
 @keyframes typing {
   0%,
   60%,
@@ -544,8 +562,37 @@ p {
   align-items: baseline;
   gap: 8px;
   padding: 4px 2px 0;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-2);
+}
+
+/* a narrow column: the clock goes under the name so the name isn't cut short */
+@container (max-width: 300px) {
+  .player {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .player .who {
+    flex-basis: calc(100% - 52px);
+  }
+
+  .player .clock {
+    flex-basis: 100%;
+    padding-left: 52px;
+    font-size: 34px;
+    line-height: 38px;
+  }
+
+  .side.right .player .clock {
+    padding-left: 0;
+    padding-right: 52px;
+    text-align: right;
+  }
+
+  .player .model-name {
+    -webkit-line-clamp: 2;
+  }
 }
 
 .played .san {
@@ -663,6 +710,26 @@ p {
   align-items: center;
   justify-content: space-between;
   padding: 0 4px;
+}
+
+.drawer-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.opening-name {
+  font-size: 13px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.move-cell.book .san {
+  color: var(--text-3);
+  font-weight: 500;
 }
 
 .drawer-head h2 {
@@ -1319,7 +1386,8 @@ button.move-cell:hover {
     align-items: flex-end;
   }
 
-  .side:not(.to-move):not(.review) .bubbles {
+  /* room for one side's bubbles: whoever is talking (or being reviewed) */
+  .side:not(.floor):not(.review) .bubbles {
     display: none;
   }
 
