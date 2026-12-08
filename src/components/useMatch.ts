@@ -34,6 +34,10 @@ export interface PlayedMove {
   analysis: string;
   thinkMs: number;
   costUsd: number;
+  /** The position after this move, so the board can jump back to it. */
+  fen: string;
+  move: AppliedMoveDetail;
+  captured: CapturedPieces;
 }
 
 /** What the side to move has written so far this turn. */
@@ -281,6 +285,9 @@ export function useMatch(apiKey: string) {
               analysis: data.analysis ?? "",
               thinkMs,
               costUsd: data.telemetry.estimatedCostUsd,
+              fen: data.nextFen,
+              move: data.move,
+              captured: data.capturedPieces,
             },
           ];
           const next: MatchState = {

@@ -37,6 +37,9 @@ const SAN_TOKEN = /(?:^|[^A-Za-z0-9])((?:O-O(?:-O)?)|(?:[KQRBN][a-h]?[1-8]?x?[a-
 // "the knight on e4", "pressure against f7": a bare square, not a pawn move.
 const SQUARE_CONTEXT = /\b(on|to|at|from|of|the|square|squares|against|onto|into|toward|towards|via|over|controls?|covers?|hits?|eyes|attacks?|defends?|guards?)\s*$/i;
 
+// "Nf3 defends e5 and d4, h4, g5": a run of three or more squares is a list of places.
+const SQUARE_RUN = /\b[a-h][1-8](?:\s*(?:,|and|or)\s*[a-h][1-8]){2,}\b/g;
+
 const strip = (san: string) => san.replace(/[+#!?]+$/, "");
 
 /**
@@ -45,12 +48,14 @@ const strip = (san: string) => san.replace(/[+#!?]+$/, "");
  */
 export function mentionedMoves(text: string, legalMoves: string[], limit = 4): string[] {
   const byStripped = new Map(legalMoves.map((m) => [strip(m), m]));
+  const runs = [...text.matchAll(SQUARE_RUN)].map((r) => [r.index ?? 0, (r.index ?? 0) + r[0].length]);
   const seen: string[] = [];
   for (const match of text.matchAll(SAN_TOKEN)) {
     const token = match[1];
-    const before = text.slice(0, (match.index ?? 0) + match[0].indexOf(token));
+    const at = (match.index ?? 0) + match[0].indexOf(token);
+    const before = text.slice(0, at);
     const isBareSquare = /^[a-h][1-8]$/.test(token);
-    if (isBareSquare && SQUARE_CONTEXT.test(before)) continue;
+    if (isBareSquare && (SQUARE_CONTEXT.test(before) || runs.some(([a, b]) => at >= a && at < b))) continue;
 
     let legal = byStripped.get(token);
     if (!legal && /^[KQRBN]/.test(token)) {
@@ -64,29 +69,50 @@ export function mentionedMoves(text: string, legalMoves: string[], limit = 4): s
       if (options.length === 1) legal = options[0];
     }
     if (!legal) continue;
-    const at = seen.indexOf(legal);
-    if (at !== -1) seen.splice(at, 1);
+    const prev = seen.indexOf(legal);
+    if (prev !== -1) seen.splice(prev, 1);
     seen.push(legal);
   }
   return seen.slice(-limit);
 }
 
-/** The newest few sentences of a long stream of thought, so the panel shows where it is now. */
-export function tailParagraphs(text: string, maxChars = 700): string[] {
-  const clean = text.replace(/\*\*/g, "").replace(/\r/g, "").trim();
+/**
+ * Thinking out loud, split into speech bubbles: one per sentence. While the text is
+ * still streaming, the last bubble may be a sentence in progress. Move numbers
+ * ("after 7. Bb3") don't end a sentence.
+ */
+export function toBubbles(text: string): string[] {
+  const clean = text.replace(/\*\*/g, "").replace(/\s+/g, " ").trim();
   if (!clean) return [];
-  const paras = clean.split(/\n\s*\n|\n(?=[-*•\d])/).map((p) => p.replace(/\s+/g, " ").trim()).filter(Boolean);
-  const out: string[] = [];
-  let used = 0;
-  for (let i = paras.length - 1; i >= 0 && used < maxChars; i--) {
-    let p = paras[i];
-    if (used + p.length > maxChars) {
-      const cut = p.slice(p.length - (maxChars - used));
-      const sentence = cut.indexOf(". ");
-      p = "…" + (sentence !== -1 && sentence < cut.length - 20 ? cut.slice(sentence + 2) : cut).trimStart();
-    }
-    out.unshift(p);
-    used += p.length;
+  return clean
+    .split(/(?<=[.!?])(?<!(?:^|\s)\d{1,3}\.)\s+(?=[A-Z0-9"'(])/)
+    .map((b) => b.trim())
+    .filter(Boolean);
+}
+
+/** True when the bubble ends a sentence (so the model is between thoughts). */
+export const isFinished = (bubble: string) => /[.!?)"']$/.test(bubble.trim());
+
+export type Segment = { text: string; kind: "text" | "move" | "candidate" };
+
+/**
+ * Splits a bubble so moves can be set in notation type. Moves in `candidates` (the
+ * ones being weighed right now) are marked; other piece moves and castling are set
+ * as moves; a bare square only counts when it's a candidate.
+ */
+export function moveSegments(text: string, candidates: string[] = []): Segment[] {
+  const marked = new Set(candidates.map(strip));
+  const out: Segment[] = [];
+  let last = 0;
+  for (const match of text.matchAll(SAN_TOKEN)) {
+    const token = match[1];
+    const at = (match.index ?? 0) + match[0].indexOf(token);
+    const kind = marked.has(token) ? "candidate" : /^[a-h][1-8]$/.test(token) ? null : "move";
+    if (!kind) continue;
+    if (at > last) out.push({ text: text.slice(last, at), kind: "text" });
+    out.push({ text: token, kind });
+    last = at + token.length;
   }
+  if (last < text.length) out.push({ text: text.slice(last), kind: "text" });
   return out;
 }

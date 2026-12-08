@@ -1,9 +1,10 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Reserve } from "@/components/board/TableScene";
-import { Leaderboard, MatchPanel, Moves, NewMatch, Wordmark, useCandidates } from "@/components/Hud";
+import { Leaderboard, NewMatch } from "@/components/Hud";
+import { MovesDrawer, PlayerSide, ResultDock, ReviewDock, TopBar, useCandidates } from "@/components/Stage";
 import { useMatch } from "@/components/useMatch";
 import { buildLeaderboard } from "@/lib/elo";
 import {
@@ -17,10 +18,14 @@ import {
 
 const TableScene = dynamic(() => import("@/components/board/TableScene"), { ssr: false });
 
-type Overlay = "new" | "leaderboard" | "moves" | null;
+type Overlay = "new" | "leaderboard" | null;
 
-/** Space the match panel takes, so the board centres in what's left. Mirrors globals.css. */
-function useReserve(panelShown: boolean): Reserve {
+const NARROW = 860;
+const EDGE = 40;
+const DRAWER = 380;
+const NONE: Reserve = { top: 0, right: 0, bottom: 0, left: 0 };
+
+function useViewport() {
   const [size, setSize] = useState({ w: 1440, h: 900 });
   useEffect(() => {
     const on = () => setSize({ w: window.innerWidth, h: window.innerHeight });
@@ -28,21 +33,38 @@ function useReserve(panelShown: boolean): Reserve {
     window.addEventListener("resize", on);
     return () => window.removeEventListener("resize", on);
   }, []);
-  if (!panelShown) return { right: 0, bottom: 0 };
-  if (size.w >= 860) return { right: 376 + 24 * 2, bottom: 0 };
-  return { right: 0, bottom: Math.round(Math.min(size.h * 0.56, 560)) };
+  return size;
+}
+
+/**
+ * How wide each player column is and how much of the screen the UI covers, so the
+ * board centres in what's left. Mirrors globals.css.
+ */
+function layoutFor(w: number, h: number, matchShown: boolean, drawerOpen: boolean): { reserve: Reserve; sideWidth: number } {
+  if (w < NARROW) {
+    if (drawerOpen) return { reserve: { ...NONE, bottom: Math.round(h * 0.7) }, sideWidth: 0 };
+    return { reserve: matchShown ? { top: 150, right: 0, bottom: 190, left: 0 } : NONE, sideWidth: 0 };
+  }
+  const sideWidth = Math.round(Math.max(240, Math.min(330, (w - 680) / 2 - EDGE)));
+  if (drawerOpen) return { reserve: { ...NONE, right: DRAWER + 32 }, sideWidth };
+  if (!matchShown) return { reserve: NONE, sideWidth };
+  const side = sideWidth + EDGE + 16;
+  return { reserve: { top: 0, right: side, bottom: 0, left: side }, sideWidth };
 }
 
 export default function HomePage() {
   const [apiKey, setApiKey] = useState("");
   const [picks, setPicks] = useState<{ white?: Pick; black?: Pick }>({});
   const [overlay, setOverlay] = useState<Overlay>("new");
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [review, setReview] = useState<number | null>(null);
   const [hydrated, setHydrated] = useState(false);
   const [sceneReady, setSceneReady] = useState(false);
   const { state, start, stop } = useMatch(apiKey);
   const candidates = useCandidates(state);
-  const panelShown = state.phase !== "idle" || state.moves.length > 0;
-  const reserve = useReserve(panelShown);
+  const matchShown = state.phase !== "idle" || state.moves.length > 0;
+  const { w, h } = useViewport();
+  const { reserve, sideWidth } = layoutFor(w, h, matchShown, drawerOpen);
 
   useEffect(() => {
     setApiKey(loadOpenRouterKey());
@@ -66,51 +88,73 @@ export default function HomePage() {
     setApiKey(key);
     setPicks({ white, black });
     setOverlay(null);
+    setDrawerOpen(false);
+    setReview(null);
     start(white, black, key);
   };
 
   const newMatch = () => {
     if (state.phase === "playing") stop();
+    setDrawerOpen(false);
+    setReview(null);
     setOverlay("new");
   };
 
+  // Tapping a move closes the drawer and shows the board and the bubbles at that point.
+  const showMove = useCallback(
+    (ply: number) => {
+      setReview(Math.max(1, Math.min(state.moves.length, ply)));
+      setDrawerOpen(false);
+    },
+    [state.moves.length]
+  );
+  const exitReview = useCallback(() => setReview(null), []);
+
+  // The board shows the reviewed position, or the live one.
+  const shown = review !== null ? state.moves[review - 1] : null;
+  const dock = review !== null ? "review" : state.phase === "over" ? "result" : null;
+
   return (
-    <main>
+    <main style={{ ["--dock" as string]: dock ? "76px" : "0px" }}>
       <div className={`scene-wrap ${sceneReady ? "in" : ""}`}>
         <TableScene
-          fen={state.fen}
-          lastMove={state.lastMove}
-          candidates={candidates.squares}
-          captured={state.captured}
+          fen={shown ? shown.fen : state.fen}
+          lastMove={shown ? shown.move : state.lastMove}
+          candidates={shown ? [] : candidates.squares}
+          captured={shown ? shown.captured : state.captured}
           reserve={reserve}
           onReady={() => setSceneReady(true)}
         />
       </div>
       {!sceneReady && <div className="scene-loading">Setting up the board</div>}
 
-      <Wordmark />
+      <TopBar
+        state={state}
+        drawerOpen={drawerOpen}
+        onMoves={() => setDrawerOpen((o) => !o)}
+        onLeaderboard={() => setOverlay("leaderboard")}
+        onNewMatch={newMatch}
+      />
 
-      {panelShown && (
-        <MatchPanel
+      {matchShown && !drawerOpen && (
+        <>
+          <PlayerSide side="w" state={state} review={review} candidates={candidates.sans} width={sideWidth} />
+          <PlayerSide side="b" state={state} review={review} candidates={candidates.sans} width={sideWidth} />
+        </>
+      )}
+
+      {drawerOpen && <MovesDrawer state={state} review={review} onPick={showMove} onClose={() => setDrawerOpen(false)} />}
+
+      {dock === "review" && review !== null && !drawerOpen && (
+        <ReviewDock state={state} review={review} onStep={showMove} onExit={exitReview} />
+      )}
+      {dock === "result" && !drawerOpen && (
+        <ResultDock
           state={state}
-          candidates={candidates.sans}
-          onMoves={() => setOverlay("moves")}
-          onLeaderboard={() => setOverlay("leaderboard")}
           // Every pairing plays both colours: the rematch swaps sides.
           onRematch={() => state.white && state.black && begin(state.black, state.white, apiKey)}
           onNewMatch={newMatch}
         />
-      )}
-
-      {!panelShown && overlay === null && (
-        <div className="idle-bar">
-          <button className="pill" onClick={() => setOverlay("leaderboard")}>
-            Leaderboard
-          </button>
-          <button className="pill primary-pill" onClick={() => setOverlay("new")}>
-            New match
-          </button>
-        </div>
       )}
 
       {hydrated && overlay === "new" && (
@@ -124,7 +168,6 @@ export default function HomePage() {
         />
       )}
       {overlay === "leaderboard" && <Leaderboard entries={leaderboard} onClose={() => setOverlay(null)} />}
-      {overlay === "moves" && <Moves state={state} onClose={() => setOverlay(null)} onNewMatch={newMatch} />}
     </main>
   );
 }

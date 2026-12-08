@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { estimateGameCostUsd, formatUsd, isNewModel, toCatalog, type RawModel } from "@/lib/catalog";
 import { labOf } from "@/lib/labs";
-import { mentionedMoves, partialJsonString, tailParagraphs } from "@/lib/thinking";
+import { isFinished, mentionedMoves, moveSegments, partialJsonString, toBubbles } from "@/lib/thinking";
 
 describe("partialJsonString", () => {
   it("reads a value that is still being written", () => {
@@ -41,11 +41,48 @@ describe("mentionedMoves", () => {
   });
 });
 
-describe("tailParagraphs", () => {
-  it("keeps the newest text within the budget", () => {
-    const out = tailParagraphs("First idea.\n\nSecond idea.\n\nThird idea is the one.", 30);
-    expect(out[out.length - 1]).toBe("Third idea is the one.");
-    expect(out.join(" ").length).toBeLessThanOrEqual(40);
+describe("toBubbles", () => {
+  it("makes one bubble per sentence and keeps a sentence in progress last", () => {
+    expect(toBubbles("Bishop's back on b3. I could castle, O-O. Or d6 fir")).toEqual([
+      "Bishop's back on b3.",
+      "I could castle, O-O.",
+      "Or d6 fir",
+    ]);
+  });
+  it("doesn't split on move numbers or a black move's dots", () => {
+    expect(toBubbles("After 7. Bb3 the bishop eyes f7. Then 7... d6 holds e5.")).toEqual([
+      "After 7. Bb3 the bishop eyes f7.",
+      "Then 7... d6 holds e5.",
+    ]);
+  });
+  it("is empty for no text, and knows when a bubble is finished", () => {
+    expect(toBubbles("  ")).toEqual([]);
+    expect(isFinished("Castle now.")).toBe(true);
+    expect(isFinished("Or d6 fir")).toBe(false);
+  });
+});
+
+describe("moveSegments", () => {
+  it("sets moves in notation and marks the ones being weighed", () => {
+    expect(moveSegments("I could castle, O-O, or play d6 to hold e5.", ["d6", "O-O"])).toEqual([
+      { text: "I could castle, ", kind: "text" },
+      { text: "O-O", kind: "candidate" },
+      { text: ", or play ", kind: "text" },
+      { text: "d6", kind: "candidate" },
+      { text: " to hold e5.", kind: "text" },
+    ]);
+  });
+  it("leaves bare squares as text unless they're candidates", () => {
+    expect(moveSegments("Nf3 hits e5.")).toEqual([
+      { text: "Nf3", kind: "move" },
+      { text: " hits e5.", kind: "text" },
+    ]);
+  });
+});
+
+describe("mentionedMoves and square lists", () => {
+  it("ignores squares listed as places", () => {
+    expect(mentionedMoves("Nf3 defends e5 and d4, h4, g5. So d4 it is", ["d4", "h4", "g4"])).toEqual(["d4"]);
   });
 });
 

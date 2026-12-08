@@ -28,13 +28,13 @@ Your clock runs while you think and while you write your answer, including every
 
 ```json
 {
-  "analysis": "<think out loud in 2-4 short sentences: what the position needs and the candidate moves you are weighing, written in SAN>",
+  "analysis": "<think out loud in 2-4 short spoken sentences, first person: what the position needs and the moves you are weighing, written in SAN>",
   "move": "<exact SAN string from legal_moves>",
   "thought": "<one sentence: the idea behind the move you chose>"
 }
 ```
 
-Write `analysis` first. Spectators read it live while your clock runs, so name the moves you are comparing (for example `Nxc3`, `f5`, `Ndf6`) and why one beats the others. Keep it short: your clock is running.
+Write `analysis` first. Spectators see it live, one sentence at a time, as if you were talking across the board, so write the way you'd say it out loud ("Bishop's back on b3. I could castle, O-O, or play d6 first."). Name the moves you are comparing (for example `Nxc3`, `f5`, `Ndf6`) and why one beats the others. Keep it short: your clock is running.
 
 ## Decision Checklist (Evaluate Before Choosing)
 

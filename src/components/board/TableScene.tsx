@@ -14,11 +14,12 @@ import { planPieces, parseBoard, type PieceKey } from "./reconcile";
  * when something changes, because the post chain is expensive.
  */
 
+/** Pixels on each side covered by UI (player columns, the moves drawer, bubbles). */
 export interface Reserve {
-  /** Pixels on the right covered by the panel (desktop). */
+  top: number;
   right: number;
-  /** Pixels at the bottom covered by the sheet (narrow screens). */
   bottom: number;
+  left: number;
 }
 
 interface Props {
@@ -47,8 +48,8 @@ const WOOD = {
   inlay: 0xb8904f,
 };
 const BOARD_DEPTH = 0.032; // the board is a solid block this far below the squares
-// Three-quarter view from White's side, like a product shot of the set.
-const VIEW_DIR = new THREE.Vector3(0.36, 0.78, 0.52).normalize();
+// Square-on from White's side and high up, so files and ranks read straight across.
+const VIEW_DIR = new THREE.Vector3(0, 0.87, 0.5).normalize();
 const LOOK = new THREE.Vector3(0, 0, 0.02);
 const FOV = 30;
 
@@ -288,9 +289,7 @@ async function createWorld(host: HTMLDivElement): Promise<World | null> {
     g.fillRect(0, 0, 128, 128);
     return new THREE.CanvasTexture(c);
   })();
-  const ringGeo = (() => {
-    const outer = SQ * 0.47;
-    const inner = SQ * 0.44;
+  const squareRing = (outer: number, inner: number) => {
     const shape = new THREE.Shape();
     shape.moveTo(-outer, -outer);
     shape.lineTo(outer, -outer);
@@ -305,7 +304,10 @@ async function createWorld(host: HTMLDivElement): Promise<World | null> {
     hole.closePath();
     shape.holes.push(hole);
     return new THREE.ShapeGeometry(shape);
-  })();
+  };
+  const ringGeo = squareRing(SQ * 0.47, SQ * 0.44);
+  // Moves being talked about: a bolder ring and no fill, so they read apart from the last move.
+  const candidateGeo = squareRing(SQ * 0.46, SQ * 0.4);
   const fillGeo = new THREE.PlaneGeometry(SQ * 0.94, SQ * 0.94);
   const flat = (mesh: THREE.Mesh, sq: string, lift: number) => {
     const p = square(sq);
@@ -351,22 +353,21 @@ async function createWorld(host: HTMLDivElement): Promise<World | null> {
     if (tweens.length) invalidate();
   }
 
-  let reserve: Reserve = { right: 0, bottom: 0 };
+  let reserve: Reserve = { top: 0, right: 0, bottom: 0, left: 0 };
   const layout = () => {
     const w = host.clientWidth || 1;
     const h = host.clientHeight || 1;
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
-    // Fit the board (plus captured pieces beside it) into the area the panel leaves
-    // free, and centre it there with a view offset.
-    const rw = Math.max(1, w - reserve.right);
-    const rh = Math.max(1, h - reserve.bottom);
+    // Fit the board into the area the UI leaves free, and centre it there with a
+    // view offset. Captured pieces sit beside the board and may go under the UI.
+    const rw = Math.max(1, w - reserve.left - reserve.right);
+    const rh = Math.max(1, h - reserve.top - reserve.bottom);
     const t = Math.tan(THREE.MathUtils.degToRad(FOV / 2));
-    // Seen corner-on, the board spans its diagonal, so fit a wider box.
-    const dist = Math.max(0.8 / rh, 0.86 / rw) * (h / (2 * t));
+    const dist = Math.max(0.8 / rh, 0.56 / rw) * (h / (2 * t));
     camera.position.copy(LOOK).addScaledVector(VIEW_DIR, dist);
     camera.lookAt(LOOK);
-    camera.setViewOffset(w, h, reserve.right / 2, reserve.bottom / 2, w, h);
+    camera.setViewOffset(w, h, (reserve.right - reserve.left) / 2, (reserve.bottom - reserve.top) / 2, w, h);
     camera.updateProjectionMatrix();
     invalidate();
   };
@@ -443,7 +444,7 @@ async function createWorld(host: HTMLDivElement): Promise<World | null> {
       });
     }
     for (const sq of new Set(candidates)) {
-      highlights.add(flat(new THREE.Mesh(ringGeo, overlay(new THREE.Color(0xf4efe7).multiplyScalar(1.4), 0.55, -3)), sq, 0.0012));
+      highlights.add(flat(new THREE.Mesh(candidateGeo, overlay(CYAN.clone().multiplyScalar(1.6), 0.9, -3)), sq, 0.0012));
     }
     invalidate();
   };
@@ -543,7 +544,7 @@ export default function TableScene({ fen, lastMove, candidates, captured, reserv
 
   useEffect(() => {
     world.current?.setReserve(reserve);
-  }, [reserve.right, reserve.bottom]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [reserve.top, reserve.right, reserve.bottom, reserve.left]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return <div ref={host} className="scene" />;
 }

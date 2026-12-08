@@ -73,6 +73,6 @@ export function buildTurnPrompt(params: {
     JSON.stringify(params.legalMoves),
     "",
     `Win the game: checkmate your opponent, or make them run out of time. You lose if you are checkmated or your clock reaches 0:00.`,
-    `Choose a move strictly from the Legal Moves list above and return JSON: {"analysis": "<2-4 short sentences weighing your candidate moves, in SAN>", "move": "<SAN>", "thought": "<one sentence: the idea behind your move>"}.`,
+    `Choose a move strictly from the Legal Moves list above and return JSON: {"analysis": "<2-4 short spoken sentences, first person, weighing your candidate moves in SAN>", "move": "<SAN>", "thought": "<one sentence: the idea behind your move>"}.`,
   ].join("\n");
 }

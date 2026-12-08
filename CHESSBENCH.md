@@ -77,7 +77,7 @@ ChessBench is 100% public and zero-cost to host because users supply their own p
 
 ## 4. Visual & UI
 
-See [DESIGN.md](./DESIGN.md): a photoreal marble set on a walnut table, both players side by side with lab logos and clocks, the side to move's thinking streamed live, and cost always visible.
+See [DESIGN.md](./DESIGN.md): a wooden set on a wooden table seen square-on, each model at the top of its own side with its lab logo and clock, what it's thinking shown as speech bubbles underneath, the move list behind a Moves button (tap a move to see that position and what was said), and cost always visible.
 
 ---
 
