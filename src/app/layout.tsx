@@ -1,21 +1,20 @@
 import type { Metadata } from "next";
+import { Inter, JetBrains_Mono } from "next/font/google";
+import "./globals.css";
+
+const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
+const mono = JetBrains_Mono({ subsets: ["latin"], weight: ["400", "500", "600"], variable: "--font-mono" });
 
 export const metadata: Metadata = {
-  title: "ChessBench — 3D LLM Chess Arena",
+  title: "ChessBench",
   description:
-    "Real-world BYOK LLM-vs-LLM chess benchmark. Same skill.md, legal moves only, pure head-to-head intelligence.",
+    "LLM vs LLM chess. Same skill file, legal moves only, five minutes each side. Elo afterwards.",
 };
 
-export default function RootLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
-      <body style={{ margin: 0, backgroundColor: "#161B1A", color: "#EAECEB", fontFamily: "system-ui, sans-serif" }}>
-        {children}
-      </body>
+    <html lang="en" className={`${inter.variable} ${mono.variable}`}>
+      <body>{children}</body>
     </html>
   );
 }

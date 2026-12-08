@@ -7,12 +7,20 @@ import {
 } from "@/lib/chess-engine";
 import { estimateCostUsd, requestModelMove } from "@/lib/providers";
 import { buildTurnPrompt, getDefaultSkillMarkdown } from "@/lib/skills";
-import { MoveRequestSchema, type MoveResponse } from "@/lib/types";
+import {
+  MoveRequestSchema,
+  type IllegalMoveResponse,
+  type MoveResponse,
+} from "@/lib/types";
 
 export const runtime = "nodejs";
 
-const MAX_SILENT_CORRECTIONS = 2;
-
+/**
+ * One model turn, one attempt. If the model answers with something that isn't a
+ * legal move, this returns 422 with the rejected move and the client asks again
+ * (passing `rejectedMove`) while that side's clock keeps running. Retrying here
+ * instead would hide the re-ask from the UI and from the clock.
+ */
 export async function POST(request: Request) {
   const startedAt = Date.now();
 
@@ -36,7 +44,6 @@ export async function POST(request: Request) {
 
   const input = parsed.data;
 
-  // Validate position & ensure game is still active
   let chess;
   try {
     chess = loadChessPosition(input.fen, input.pgn);
@@ -68,7 +75,7 @@ export async function POST(request: Request) {
       ? input.skillMarkdown.trim()
       : await getDefaultSkillMarkdown();
 
-  const baseTurnPrompt = buildTurnPrompt({
+  const turnPrompt = buildTurnPrompt({
     fen: chess.fen(),
     pgn: chess.pgn(),
     ascii: chess.ascii(),
@@ -76,43 +83,27 @@ export async function POST(request: Request) {
     legalMoves,
   });
 
-  let totalInputTokens = 0;
-  let totalOutputTokens = 0;
-  let chosenSan: string | null = null;
-  let chosenThought = "";
-  let promptForAttempt = baseTurnPrompt;
-
-  try {
-    for (let attempt = 0; attempt <= MAX_SILENT_CORRECTIONS; attempt++) {
-      const result = await requestModelMove({
-        provider: input.provider,
-        model: input.model,
-        apiKey: input.apiKey,
-        baseUrl: input.baseUrl,
-        systemPrompt,
-        userPrompt: promptForAttempt,
-        legalMoves,
-        temperature: input.temperature,
-        timeoutMs: input.timeoutMs,
-      });
-
-      totalInputTokens += result.inputTokens;
-      totalOutputTokens += result.outputTokens;
-
-      const resolved = resolveLegalMove(result.rawMove, chess);
-      if (resolved) {
-        chosenSan = resolved.san;
-        chosenThought = result.thought;
-        break;
-      }
-
-      // Silent correction: keep the game legal-only without cluttering or forfeiting
-      promptForAttempt = [
-        baseTurnPrompt,
+  const userPrompt = input.rejectedMove
+    ? [
+        turnPrompt,
         "",
-        `Note: "${result.rawMove}" is not in the Legal Moves list. Choose an EXACT string from: ${JSON.stringify(legalMoves)}.`,
-      ].join("\n");
-    }
+        `Note: your last answer "${input.rejectedMove}" is not in the Legal Moves list. Choose an EXACT string from: ${JSON.stringify(legalMoves)}.`,
+      ].join("\n")
+    : turnPrompt;
+
+  let result;
+  try {
+    result = await requestModelMove({
+      provider: input.provider,
+      model: input.model,
+      apiKey: input.apiKey,
+      baseUrl: input.baseUrl,
+      systemPrompt,
+      userPrompt,
+      legalMoves,
+      temperature: input.temperature,
+      timeoutMs: input.timeoutMs,
+    });
   } catch (err) {
     return NextResponse.json(
       { error: (err as Error).message || "Provider request failed." },
@@ -120,22 +111,35 @@ export async function POST(request: Request) {
     );
   }
 
-  if (!chosenSan) {
-    return NextResponse.json(
-      {
-        error:
-          "Model failed to select a move from the provided legal moves list after silent correction.",
-      },
-      { status: 422 }
-    );
+  const telemetry = {
+    provider: input.provider,
+    model: input.model,
+    latencyMs: Date.now() - startedAt,
+    inputTokens: result.inputTokens,
+    outputTokens: result.outputTokens,
+    estimatedCostUsd: estimateCostUsd(
+      input.provider,
+      input.model,
+      result.inputTokens,
+      result.outputTokens
+    ),
+  };
+
+  const resolved = resolveLegalMove(result.rawMove, chess);
+  if (!resolved) {
+    const body: IllegalMoveResponse = {
+      error: `"${result.rawMove}" is not a legal move.`,
+      rejectedMove: result.rawMove.slice(0, 40),
+      telemetry,
+    };
+    return NextResponse.json(body, { status: 422 });
   }
 
-  const applied = applyLegalMove(input.fen, input.pgn, chosenSan);
-  const latencyMs = Date.now() - startedAt;
+  const applied = applyLegalMove(input.fen, input.pgn, resolved.san);
 
   const response: MoveResponse = {
     move: applied.move,
-    thought: chosenThought,
+    thought: result.thought,
     nextFen: applied.nextFen,
     nextPgn: applied.nextPgn,
     turn: applied.turn,
@@ -144,19 +148,7 @@ export async function POST(request: Request) {
     inCheck: applied.inCheck,
     capturedPieces: applied.capturedPieces,
     legalMoveCount: applied.legalMoveCount,
-    telemetry: {
-      provider: input.provider,
-      model: input.model,
-      latencyMs,
-      inputTokens: totalInputTokens,
-      outputTokens: totalOutputTokens,
-      estimatedCostUsd: estimateCostUsd(
-        input.provider,
-        input.model,
-        totalInputTokens,
-        totalOutputTokens
-      ),
-    },
+    telemetry,
   };
 
   return NextResponse.json(response);

@@ -21,6 +21,8 @@ export const GameStatusSchema = z.enum([
   "draw_insufficient",
   "draw_fifty_move",
   "draw_move_limit",
+  /** A side's 5-minute clock ran out. Decided client-side by the match clock. */
+  "time_forfeit",
 ]);
 export type GameStatus = z.infer<typeof GameStatusSchema>;
 
@@ -33,7 +35,10 @@ export const MoveRequestSchema = z.object({
   baseUrl: z.string().url().optional(),
   skillMarkdown: z.string().optional(),
   temperature: z.number().min(0).max(1.5).optional().default(0.2),
-  timeoutMs: z.number().min(5000).max(180000).optional().default(60000),
+  /** The client passes the mover's remaining clock, so this can be short late in a game. */
+  timeoutMs: z.number().min(1000).max(300000).optional().default(60000),
+  /** The move the model gave on its previous try, when it wasn't legal. Added to the re-ask prompt. */
+  rejectedMove: z.string().max(40).optional(),
 });
 
 export type MoveRequest = z.infer<typeof MoveRequestSchema>;
@@ -79,6 +84,20 @@ export interface MoveResponse {
   capturedPieces: CapturedPieces;
   legalMoveCount: number;
   telemetry: MoveTelemetry;
+}
+
+/** Body of a 422 from /api/move: the model answered, but not with a legal move. The client re-asks while its clock runs. */
+export interface IllegalMoveResponse {
+  error: string;
+  rejectedMove: string;
+  telemetry: MoveTelemetry;
+}
+
+export interface OpenRouterModel {
+  id: string;
+  name: string;
+  /** Unix seconds; newest first in /api/models. */
+  created: number;
 }
 
 export interface ModelPreset {
