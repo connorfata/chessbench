@@ -35,17 +35,20 @@ const SQ = 0.0579; // one square, metres
 const TOP = 0.0174; // board surface height
 const PIECE_TURN = Math.PI; // the asset's sides face each other once turned
 const CYAN = new THREE.Color(0x5fe3f0);
-// "Club" look: matte pieces with no pattern on a plain two-tone board, the
-// colours most chess sites use, so the position reads at a glance.
-const CLUB = {
-  white: 0xefe9de,
-  black: 0x2c2c31,
-  light: "#ebe6d6",
-  dark: "#7d9a6e",
-  frame: 0x2a2724,
+// A classic wooden set: boxwood and rosewood pieces, maple and walnut squares,
+// a thick walnut board with a brass inlay. Plain colours on the pieces, grain
+// only on the board, so the position still reads at a glance.
+const WOOD = {
+  white: 0xecc07a,
+  black: 0x3a2116,
+  light: "rgba(236, 205, 150, 0.86)",
+  dark: "rgba(92, 50, 26, 0.55)",
+  frame: 0x6a4330,
+  inlay: 0xb8904f,
 };
-// Camera direction from the look point: high enough that pieces don't hide each other.
-const VIEW_DIR = new THREE.Vector3(0, 0.8, 0.48).normalize();
+const BOARD_DEPTH = 0.032; // the board is a solid block this far below the squares
+// Three-quarter view from White's side, like a product shot of the set.
+const VIEW_DIR = new THREE.Vector3(0.36, 0.78, 0.52).normalize();
 const LOOK = new THREE.Vector3(0, 0, 0.02);
 const FOV = 30;
 
@@ -90,9 +93,12 @@ async function createWorld(host: HTMLDivElement): Promise<World | null> {
   scene.background = new THREE.Color(0x0a0705);
   const camera = new THREE.PerspectiveCamera(FOV, 1, 0.01, 20);
 
+  const grain = new Image();
+  grain.src = "/assets/table/Diffuse.jpg";
   const [hdr, gltf] = await Promise.all([
     new RGBELoader().loadAsync("/assets/studio_1k.hdr"),
     new GLTFLoader().loadAsync("/assets/chess_set/chess_set.gltf"),
+    grain.decode().catch(() => {}),
   ]);
   if (!host.isConnected) {
     renderer.dispose();
@@ -141,6 +147,7 @@ async function createWorld(host: HTMLDivElement): Promise<World | null> {
     })
   );
   table.rotation.x = -Math.PI / 2;
+  table.position.y = -BOARD_DEPTH;
   table.receiveShadow = true;
   const vignette = new THREE.Mesh(
     new THREE.PlaneGeometry(3, 3),
@@ -153,7 +160,7 @@ async function createWorld(host: HTMLDivElement): Promise<World | null> {
     })
   );
   vignette.rotation.x = -Math.PI / 2;
-  vignette.position.y = 0.0005;
+  vignette.position.y = -BOARD_DEPTH + 0.0005;
   scene.add(table, vignette);
 
   // The set: keep the board, pull the 32 pieces out as templates.
@@ -176,11 +183,11 @@ async function createWorld(host: HTMLDivElement): Promise<World | null> {
     root.remove(child);
   }
 
-  // Club skin: one matte material per side, and a flat board in place of the marble one.
+  // Wood skin: one plain material per side, and a wooden board in place of the marble one.
   const pieceMat = (color: number, roughness: number) =>
     new THREE.MeshStandardMaterial({ color, roughness, metalness: 0 });
-  const whiteMat = pieceMat(CLUB.white, 0.5);
-  const blackMat = pieceMat(CLUB.black, 0.42);
+  const whiteMat = pieceMat(WOOD.white, 0.45);
+  const blackMat = pieceMat(WOOD.black, 0.36);
   for (const [k, list] of templates) {
     for (const obj of list) {
       obj.traverse((c) => {
@@ -190,15 +197,24 @@ async function createWorld(host: HTMLDivElement): Promise<World | null> {
   }
   const marble = root.getObjectByName("board");
   if (marble) marble.visible = false;
+
+  // Squares: walnut grain under a maple or a darker walnut stain, each square cut
+  // from a different patch so they don't repeat.
   const squaresTex = (() => {
     const c = document.createElement("canvas");
-    c.width = c.height = 1024;
+    c.width = c.height = 2048;
     const g = c.getContext("2d")!;
-    const s = 1024 / 8;
+    const s = 2048 / 8;
     for (let f = 0; f < 8; f++) {
       for (let r = 0; r < 8; r++) {
-        g.fillStyle = (f + r) % 2 === 0 ? CLUB.light : CLUB.dark;
+        const sx = ((f * 3 + r * 5) % 6) * 128;
+        const sy = ((f * 5 + r * 3) % 6) * 128;
+        if (grain.naturalWidth) g.drawImage(grain, sx, sy, 256, 256, f * s, r * s, s, s);
+        const light = (f + r) % 2 === 0;
+        g.globalCompositeOperation = light ? "source-over" : "multiply";
+        g.fillStyle = light ? WOOD.light : WOOD.dark;
         g.fillRect(f * s, r * s, s, s);
+        g.globalCompositeOperation = "source-over";
       }
     }
     const t = new THREE.CanvasTexture(c);
@@ -210,18 +226,39 @@ async function createWorld(host: HTMLDivElement): Promise<World | null> {
   const centre = square("a1").add(new THREE.Vector3(3.5 * SQ, 0, -3.5 * SQ));
   const squares = new THREE.Mesh(
     new THREE.PlaneGeometry(W, W),
-    new THREE.MeshStandardMaterial({ map: squaresTex, roughness: 0.62 })
+    new THREE.MeshStandardMaterial({ map: squaresTex, roughness: 0.5 })
   );
   squares.rotation.x = -Math.PI / 2;
   squares.position.set(centre.x, TOP + 0.0002, centre.z);
   squares.receiveShadow = true;
+
+  // The board itself: a walnut block with a thin brass inlay round the squares.
+  const edgeGrain = tex("Diffuse", true);
+  edgeGrain.repeat.set(0.6, 0.6);
   const boardEdge = new THREE.Mesh(
-    new THREE.BoxGeometry(W + 0.05, TOP, W + 0.05),
-    new THREE.MeshStandardMaterial({ color: CLUB.frame, roughness: 0.5 })
+    new THREE.BoxGeometry(W + 0.07, TOP + BOARD_DEPTH, W + 0.07),
+    new THREE.MeshStandardMaterial({ map: edgeGrain, color: WOOD.frame, roughness: 0.42 })
   );
-  boardEdge.position.set(centre.x, TOP / 2, centre.z);
+  boardEdge.position.set(centre.x, (TOP - BOARD_DEPTH) / 2, centre.z);
   boardEdge.castShadow = boardEdge.receiveShadow = true;
-  scene.add(root, boardEdge, squares);
+  const squarePath = (half: number, path: THREE.Path) => {
+    path.moveTo(-half, -half);
+    path.lineTo(half, -half);
+    path.lineTo(half, half);
+    path.lineTo(-half, half);
+    path.closePath();
+    return path;
+  };
+  const inlayShape = squarePath(W / 2 + 0.022, new THREE.Shape()) as THREE.Shape;
+  inlayShape.holes.push(squarePath(W / 2 + 0.016, new THREE.Path()));
+  const inlay = new THREE.Mesh(
+    new THREE.ShapeGeometry(inlayShape),
+    new THREE.MeshStandardMaterial({ color: WOOD.inlay, roughness: 0.35, metalness: 0.7 })
+  );
+  inlay.rotation.x = -Math.PI / 2;
+  inlay.position.set(centre.x, TOP + 0.0003, centre.z);
+  inlay.receiveShadow = true;
+  scene.add(root, boardEdge, squares, inlay);
 
   const spare = new Map<PieceKey, THREE.Object3D[]>(
     [...templates].map(([k, list]) => [k, [...list]])
@@ -325,7 +362,8 @@ async function createWorld(host: HTMLDivElement): Promise<World | null> {
     const rw = Math.max(1, w - reserve.right);
     const rh = Math.max(1, h - reserve.bottom);
     const t = Math.tan(THREE.MathUtils.degToRad(FOV / 2));
-    const dist = Math.max(0.6 / rh, 0.74 / rw) * (h / (2 * t));
+    // Seen corner-on, the board spans its diagonal, so fit a wider box.
+    const dist = Math.max(0.8 / rh, 0.86 / rw) * (h / (2 * t));
     camera.position.copy(LOOK).addScaledVector(VIEW_DIR, dist);
     camera.lookAt(LOOK);
     camera.setViewOffset(w, h, reserve.right / 2, reserve.bottom / 2, w, h);
