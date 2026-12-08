@@ -1,3 +1,4 @@
+import { partialJsonString } from "./thinking";
 import type { ModelPreset, ProviderId } from "./types";
 
 export interface ProviderCallParams {
@@ -10,13 +11,24 @@ export interface ProviderCallParams {
   legalMoves: string[];
   temperature: number;
   timeoutMs: number;
+  /**
+   * Let models that can reason think before answering, as much as they judge worth it.
+   * Their own clock (the request timeout) is the only limit: there is no token cap.
+   */
+  reason?: boolean;
+  /** When set, OpenAI-compatible providers stream: reasoning tokens and raw answer text arrive here as they are written. */
+  onDelta?: (delta: { reasoning?: string; content?: string }) => void;
 }
 
 export interface ProviderCallResult {
   rawMove: string;
   thought: string;
+  /** The model thinking out loud before it picks (the `analysis` field). */
+  analysis: string;
   inputTokens: number;
   outputTokens: number;
+  /** What the provider says the call cost, when it says (OpenRouter does). */
+  costUsd?: number;
 }
 
 export const DEFAULT_MODEL_PRESETS: ModelPreset[] = [
@@ -110,16 +122,17 @@ export function estimateCostUsd(
   return Number((inCost + outCost).toFixed(6));
 }
 
-export function parseMoveJson(text: string): { move: string; thought: string } {
+export function parseMoveJson(text: string): { move: string; thought: string; analysis: string } {
   const cleaned = text.trim();
 
   // Try direct JSON parse
   try {
-    const parsed = JSON.parse(cleaned) as { move?: unknown; thought?: unknown };
+    const parsed = JSON.parse(cleaned) as { move?: unknown; thought?: unknown; analysis?: unknown };
     if (typeof parsed.move === "string") {
       return {
         move: parsed.move.trim(),
         thought: typeof parsed.thought === "string" ? parsed.thought.trim() : "",
+        analysis: typeof parsed.analysis === "string" ? parsed.analysis.trim() : "",
       };
     }
   } catch {
@@ -130,11 +143,12 @@ export function parseMoveJson(text: string): { move: string; thought: string } {
   const jsonBlockMatch = cleaned.match(/\{[\s\S]*?"move"\s*:\s*"[^"]+"[\s\S]*?\}/);
   if (jsonBlockMatch) {
     try {
-      const parsed = JSON.parse(jsonBlockMatch[0]) as { move?: unknown; thought?: unknown };
+      const parsed = JSON.parse(jsonBlockMatch[0]) as { move?: unknown; thought?: unknown; analysis?: unknown };
       if (typeof parsed.move === "string") {
         return {
           move: parsed.move.trim(),
           thought: typeof parsed.thought === "string" ? parsed.thought.trim() : "",
+          analysis: typeof parsed.analysis === "string" ? parsed.analysis.trim() : "",
         };
       }
     } catch {
@@ -149,20 +163,26 @@ export function parseMoveJson(text: string): { move: string; thought: string } {
     return {
       move: moveMatch[1].trim(),
       thought: thoughtMatch ? thoughtMatch[1].trim() : "",
+      analysis: partialJsonString(cleaned, "analysis").trim(),
     };
   }
 
   // If the model returned a bare move token
   const firstToken = cleaned.split(/\s+/)[0] ?? "";
-  return { move: firstToken, thought: "" };
+  return { move: firstToken, thought: "", analysis: "" };
 }
 
 function buildMoveJsonSchema(legalMoves: string[]) {
   return {
     type: "object",
     additionalProperties: false,
-    required: ["move", "thought"],
+    // analysis comes first so it streams before the move is fixed.
+    required: ["analysis", "move", "thought"],
     properties: {
+      analysis: {
+        type: "string",
+        description: "Think out loud in 2-4 short sentences: what the position needs and the candidate moves you are weighing, by SAN.",
+      },
       move: {
         type: "string",
         enum: legalMoves,
@@ -180,11 +200,18 @@ async function callOpenAICompatible(
   endpoint: string,
   headers: Record<string, string>,
   params: ProviderCallParams,
-  useStrictSchema: boolean
+  useStrictSchema: boolean,
+  isOpenRouter = false
 ): Promise<ProviderCallResult> {
+  const stream = Boolean(params.onDelta);
   const body: Record<string, unknown> = {
+    ...(stream ? { stream: true } : {}),
+    // OpenRouter reports what each call cost; OpenAI only counts tokens.
+    ...(isOpenRouter ? { usage: { include: true } } : stream ? { stream_options: { include_usage: true } } : {}),
     model: params.model,
     temperature: params.temperature,
+    // No max_tokens: a long think costs clock time, and running out of clock loses.
+    ...(isOpenRouter && params.reason ? { reasoning: { enabled: true } } : {}),
     messages: [
       { role: "system", content: params.systemPrompt },
       { role: "user", content: params.userPrompt },
@@ -212,24 +239,69 @@ async function callOpenAICompatible(
     const errText = await res.text().catch(() => "");
     // Some OpenRouter models don't support strict json_schema; fall back to json_object once
     if (useStrictSchema && (res.status === 400 || res.status === 422)) {
-      return callOpenAICompatible(endpoint, headers, params, false);
+      return callOpenAICompatible(endpoint, headers, params, false, isOpenRouter);
     }
     throw new Error(`Provider HTTP ${res.status}: ${errText.slice(0, 300)}`);
   }
 
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-    usage?: { prompt_tokens?: number; completion_tokens?: number };
-  };
+  type Usage = { prompt_tokens?: number; completion_tokens?: number; cost?: number };
+  let content = "";
+  let usage: Usage | undefined;
 
-  const content = data.choices?.[0]?.message?.content ?? "";
-  const { move, thought } = parseMoveJson(content);
+  if (stream && res.body) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nl: number;
+      while ((nl = buffer.indexOf("\n")) !== -1) {
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+        // SSE: "data: {...}"; ": OPENROUTER PROCESSING" keep-alives start with ":".
+        if (!line.startsWith("data:")) continue;
+        const payload = line.slice(5).trim();
+        if (payload === "[DONE]") continue;
+        let chunk: {
+          choices?: Array<{ delta?: { content?: string | null; reasoning?: string | null } }>;
+          usage?: Usage;
+          error?: { message?: string; code?: number };
+        };
+        try {
+          chunk = JSON.parse(payload);
+        } catch {
+          continue;
+        }
+        if (chunk.error) throw new Error(`Provider HTTP ${chunk.error.code ?? 500}: ${chunk.error.message ?? "stream error"}`);
+        const delta = chunk.choices?.[0]?.delta;
+        if (delta?.reasoning) params.onDelta?.({ reasoning: delta.reasoning });
+        if (delta?.content) {
+          content += delta.content;
+          params.onDelta?.({ content: delta.content });
+        }
+        if (chunk.usage) usage = chunk.usage;
+      }
+    }
+  } else {
+    const data = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+      usage?: Usage;
+    };
+    content = data.choices?.[0]?.message?.content ?? "";
+    usage = data.usage;
+  }
+
+  const { move, thought, analysis } = parseMoveJson(content);
 
   return {
     rawMove: move,
     thought,
-    inputTokens: data.usage?.prompt_tokens ?? 0,
-    outputTokens: data.usage?.completion_tokens ?? 0,
+    analysis,
+    inputTokens: usage?.prompt_tokens ?? 0,
+    outputTokens: usage?.completion_tokens ?? 0,
+    ...(typeof usage?.cost === "number" ? { costUsd: usage.cost } : {}),
   };
 }
 
@@ -247,7 +319,7 @@ async function callAnthropic(params: ProviderCallParams): Promise<ProviderCallRe
     },
     body: JSON.stringify({
       model: params.model,
-      max_tokens: 512,
+      max_tokens: 1024,
       temperature: params.temperature,
       system: params.systemPrompt,
       messages: [{ role: "user", content: params.userPrompt }],
@@ -269,7 +341,7 @@ async function callAnthropic(params: ProviderCallParams): Promise<ProviderCallRe
   }
 
   const data = (await res.json()) as {
-    content?: Array<{ type: string; input?: { move?: string; thought?: string }; text?: string }>;
+    content?: Array<{ type: string; input?: { move?: string; thought?: string; analysis?: string }; text?: string }>;
     usage?: { input_tokens?: number; output_tokens?: number };
   };
 
@@ -278,17 +350,19 @@ async function callAnthropic(params: ProviderCallParams): Promise<ProviderCallRe
     return {
       rawMove: toolUse.input.move.trim(),
       thought: typeof toolUse.input.thought === "string" ? toolUse.input.thought.trim() : "",
+      analysis: typeof toolUse.input.analysis === "string" ? toolUse.input.analysis.trim() : "",
       inputTokens: data.usage?.input_tokens ?? 0,
       outputTokens: data.usage?.output_tokens ?? 0,
     };
   }
 
   const textBlock = data.content?.find((b) => b.type === "text")?.text ?? "";
-  const { move, thought } = parseMoveJson(textBlock);
+  const { move, thought, analysis } = parseMoveJson(textBlock);
 
   return {
     rawMove: move,
     thought,
+    analysis,
     inputTokens: data.usage?.input_tokens ?? 0,
     outputTokens: data.usage?.output_tokens ?? 0,
   };
@@ -314,8 +388,10 @@ async function callGemini(params: ProviderCallParams): Promise<ProviderCallResul
         responseMimeType: "application/json",
         responseSchema: {
           type: "OBJECT",
-          required: ["move", "thought"],
+          required: ["analysis", "move", "thought"],
+          propertyOrdering: ["analysis", "move", "thought"],
           properties: {
+            analysis: { type: "STRING" },
             move: { type: "STRING", enum: params.legalMoves },
             thought: { type: "STRING" },
           },
@@ -336,11 +412,12 @@ async function callGemini(params: ProviderCallParams): Promise<ProviderCallResul
   };
 
   const text = data.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-  const { move, thought } = parseMoveJson(text);
+  const { move, thought, analysis } = parseMoveJson(text);
 
   return {
     rawMove: move,
     thought,
+    analysis,
     inputTokens: data.usageMetadata?.promptTokenCount ?? 0,
     outputTokens: data.usageMetadata?.candidatesTokenCount ?? 0,
   };
@@ -375,10 +452,11 @@ async function callOllama(params: ProviderCallParams): Promise<ProviderCallResul
     eval_count?: number;
   };
 
-  const { move, thought } = parseMoveJson(data.message?.content ?? "");
+  const { move, thought, analysis } = parseMoveJson(data.message?.content ?? "");
   return {
     rawMove: move,
     thought,
+    analysis,
     inputTokens: data.prompt_eval_count ?? 0,
     outputTokens: data.eval_count ?? 0,
   };
@@ -402,6 +480,7 @@ export async function requestModelMove(
           "X-Title": "ChessBench",
         },
         params,
+        true,
         true
       );
     }

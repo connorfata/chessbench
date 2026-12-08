@@ -35,12 +35,20 @@ export async function listSkillPresets(): Promise<SkillPreset[]> {
   }
 }
 
+/** 272000 → "4:32". */
+function clockText(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
 export function buildTurnPrompt(params: {
   fen: string;
   pgn: string;
   ascii: string;
   turn: PieceColor;
   legalMoves: string[];
+  /** Remaining time in ms for the side to move and its opponent. */
+  clocks?: { self: number; opponent: number };
 }): string {
   const colorLabel = params.turn === "w" ? "White" : "Black";
   const history = params.pgn.trim().length > 0 ? params.pgn.trim() : "(Opening position — no moves played yet)";
@@ -48,6 +56,13 @@ export function buildTurnPrompt(params: {
   return [
     `You are playing as **${colorLabel}**. It is your turn to move.`,
     "",
+    ...(params.clocks
+      ? [
+          `Your clock: ${clockText(params.clocks.self)} left. Opponent's clock: ${clockText(params.clocks.opponent)} left.`,
+          "Your clock is running now, while you think and write this answer.",
+          "",
+        ]
+      : []),
     `FEN: ${params.fen}`,
     `PGN History: ${history}`,
     "",
@@ -57,6 +72,7 @@ export function buildTurnPrompt(params: {
     `Legal Moves (${params.legalMoves.length}):`,
     JSON.stringify(params.legalMoves),
     "",
-    `Select the strongest move strictly from the Legal Moves list above and return JSON: {"move": "<SAN>", "thought": "<1-2 concise sentences>"}.`,
+    `Win the game: checkmate your opponent, or make them run out of time. You lose if you are checkmated or your clock reaches 0:00.`,
+    `Choose a move strictly from the Legal Moves list above and return JSON: {"analysis": "<2-4 short sentences weighing your candidate moves, in SAN>", "move": "<SAN>", "thought": "<one sentence: the idea behind your move>"}.`,
   ].join("\n");
 }

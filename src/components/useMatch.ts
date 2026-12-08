@@ -19,6 +19,7 @@ import type {
   GameStatus,
   IllegalMoveResponse,
   MoveResponse,
+  MoveStreamEvent,
   PieceColor,
 } from "@/lib/types";
 
@@ -26,7 +27,21 @@ export interface PlayedMove {
   ply: number;
   color: PieceColor;
   san: string;
+  /** One-line takeaway. */
   thought: string;
+  /** What it weighed before picking. */
+  analysis: string;
+  thinkMs: number;
+  costUsd: number;
+}
+
+/** What the side to move has written so far this turn. */
+export interface LiveThinking {
+  side: PieceColor;
+  /** Reasoning tokens (reasoning models only). */
+  reasoning: string;
+  /** Raw answer text so far: JSON whose `analysis` comes first. */
+  content: string;
 }
 
 export interface Retry {
@@ -56,6 +71,9 @@ export interface MatchState {
   moves: PlayedMove[];
   captured: CapturedPieces;
   retry: Retry | null;
+  live: LiveThinking | null;
+  /** Spent on this match so far, as the provider reported it. */
+  costUsd: number;
   result: MatchResult | null;
   error: string | null;
 }
@@ -73,9 +91,65 @@ const initial: MatchState = {
   moves: [],
   captured: { white: [], black: [] },
   retry: null,
+  live: null,
+  costUsd: 0,
   result: null,
   error: null,
 };
+
+/**
+ * Posts one streamed turn and calls `onText` as reasoning and answer text arrive.
+ * Resolves to the final status and body, or null when the request was aborted or
+ * the connection dropped before a result.
+ */
+async function askStreamed(
+  body: Record<string, unknown>,
+  signal: AbortSignal,
+  onText: (kind: "reasoning" | "content", text: string) => void
+): Promise<{ status: number; body: unknown } | null> {
+  let res: Response;
+  try {
+    res = await fetch("/api/move", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal,
+      body: JSON.stringify({ ...body, stream: true }),
+    });
+  } catch {
+    return null;
+  }
+  // Validation errors come back as plain JSON before any streaming starts.
+  if (!res.ok || !res.body) {
+    return { status: res.status, body: await res.json().catch(() => ({})) };
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nl: number;
+      while ((nl = buffer.indexOf("\n")) !== -1) {
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+        if (!line) continue;
+        let event: MoveStreamEvent;
+        try {
+          event = JSON.parse(line) as MoveStreamEvent;
+        } catch {
+          continue;
+        }
+        if (event.type === "result") return { status: event.status, body: event.body };
+        onText(event.type, event.text);
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -139,37 +213,47 @@ export function useMatch(apiKey: string) {
 
         const controller = new AbortController();
         const flag = setTimeout(() => controller.abort(), left);
-        let res: Response | null = null;
+        // Live text is buffered and pushed to the screen ~10×/s.
+        const live: LiveThinking = { side, reasoning: "", content: "" };
+        let dirty = false;
+        const flush = setInterval(() => {
+          if (!dirty || token.current !== myToken) return;
+          dirty = false;
+          setState((s) => ({ ...s, live: { ...live } }));
+        }, 100);
+        let answer: { status: number; body: unknown } | null = null;
         try {
-          res = await fetch("/api/move", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            signal: controller.signal,
-            body: JSON.stringify({
+          answer = await askStreamed(
+            {
               fen: start.fen,
               pgn: start.pgn,
               provider: "openrouter",
               model: pick.id,
               apiKey,
               timeoutMs: Math.min(300_000, Math.max(1000, Math.floor(left))),
+              clocks: { self: Math.floor(left), opponent: Math.floor(start.clocks[other(side)]) },
               ...(rejectedMove ? { rejectedMove } : {}),
-            }),
-          });
-        } catch {
-          res = null; // aborted (flag fell) or network blip
+            },
+            controller.signal,
+            (kind, text) => {
+              live[kind] += text;
+              dirty = true;
+            }
+          );
         } finally {
           clearTimeout(flag);
+          clearInterval(flush);
         }
         if (token.current !== myToken) return;
-        if (!res) {
+        if (!answer) {
           if (budget - (performance.now() - begunAt) <= 0) break;
           setState((s) => ({ ...s, retry: { side, rejectedMove: null } }));
           await sleep(800);
           continue;
         }
 
-        const body = await res.json().catch(() => ({}));
-        if (token.current !== myToken) return;
+        const res = { ok: answer.status >= 200 && answer.status < 300, status: answer.status };
+        const body = answer.body;
 
         if (res.ok) {
           const data = body as MoveResponse;
@@ -182,7 +266,18 @@ export function useMatch(apiKey: string) {
           // the ref is safe, and it keeps finish() (which writes storage) out of a
           // setState updater that StrictMode would run twice.
           const s = stateRef.current;
-          const moves = [...s.moves, { ply: s.moves.length + 1, color: side, san: data.move.san, thought: data.thought }];
+          const moves = [
+            ...s.moves,
+            {
+              ply: s.moves.length + 1,
+              color: side,
+              san: data.move.san,
+              thought: data.thought,
+              analysis: data.analysis ?? "",
+              thinkMs,
+              costUsd: data.telemetry.estimatedCostUsd,
+            },
+          ];
           const next: MatchState = {
             ...s,
             fen: data.nextFen,
@@ -194,6 +289,8 @@ export function useMatch(apiKey: string) {
             moves,
             captured: data.capturedPieces,
             retry: null,
+            live: null,
+            costUsd: cost.current,
           };
           if (data.status !== "active" && data.winner) {
             const result = finish(next, data.winner, data.status, data.nextPgn, moves.length);
@@ -208,13 +305,13 @@ export function useMatch(apiKey: string) {
           const illegal = body as IllegalMoveResponse;
           cost.current += illegal.telemetry?.estimatedCostUsd ?? 0;
           rejectedMove = illegal.rejectedMove ?? "?";
-          setState((s) => ({ ...s, retry: { side, rejectedMove } }));
+          setState((s) => ({ ...s, retry: { side, rejectedMove }, live: null, costUsd: cost.current }));
           continue;
         }
 
         const message = (body as { error?: string }).error ?? `HTTP ${res.status}`;
         if (res.status !== 502 || isFatalProviderError(message)) {
-          setState((s) => ({ ...s, phase: "idle", error: message, retry: null }));
+          setState((s) => ({ ...s, phase: "idle", error: message, retry: null, live: null }));
           token.current += 1;
           return;
         }
@@ -227,7 +324,7 @@ export function useMatch(apiKey: string) {
       // Flag fell.
       totals.current[side].thinkMs += budget;
       const s = stateRef.current;
-      const over: MatchState = { ...s, clocks: { ...s.clocks, [side]: 0 }, retry: null };
+      const over: MatchState = { ...s, clocks: { ...s.clocks, [side]: 0 }, retry: null, live: null };
       const result = finish(over, other(side), "time_forfeit", s.pgn, s.moves.length);
       setState({ ...over, phase: "over", result: result ?? null });
     },
@@ -253,7 +350,7 @@ export function useMatch(apiKey: string) {
 
   const stop = useCallback(() => {
     token.current += 1;
-    setState((s) => ({ ...s, phase: "idle", retry: null }));
+    setState((s) => ({ ...s, phase: "idle", retry: null, live: null }));
   }, []);
 
   return { state, start, stop };

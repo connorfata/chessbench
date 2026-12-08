@@ -1,0 +1,92 @@
+/**
+ * Reading a model's thinking while it is still being written: the string value of a
+ * key in JSON that may be cut off mid-way, and the legal moves the text talks about.
+ */
+
+/**
+ * The value of `"key": "…"` in possibly incomplete JSON, decoded as far as it goes.
+ * Returns "" when the key hasn't started yet.
+ */
+export function partialJsonString(json: string, key: string): string {
+  const start = json.match(new RegExp(`"${key}"\\s*:\\s*"`));
+  if (!start || start.index === undefined) return "";
+  let out = "";
+  for (let i = start.index + start[0].length; i < json.length; i++) {
+    const ch = json[i];
+    if (ch === '"') return out;
+    if (ch !== "\\") {
+      out += ch;
+      continue;
+    }
+    const next = json[i + 1];
+    if (next === undefined) return out; // cut off mid-escape
+    i++;
+    if (next === "n") out += "\n";
+    else if (next === "t") out += "\t";
+    else if (next === "u") {
+      const hex = json.slice(i + 1, i + 5);
+      if (hex.length < 4) return out;
+      out += String.fromCharCode(parseInt(hex, 16));
+      i += 4;
+    } else out += next; // \" \\ \/
+  }
+  return out;
+}
+
+const SAN_TOKEN = /(?:^|[^A-Za-z0-9])((?:O-O(?:-O)?)|(?:[KQRBN][a-h]?[1-8]?x?[a-h][1-8])|(?:[a-h]x[a-h][1-8](?:=[QRBN])?)|(?:[a-h][1-8](?:=[QRBN])?))(?=[^A-Za-z0-9]|$)/g;
+// "the knight on e4", "pressure against f7": a bare square, not a pawn move.
+const SQUARE_CONTEXT = /\b(on|to|at|from|of|the|square|squares|against|onto|into|toward|towards|via|over|controls?|covers?|hits?|eyes|attacks?|defends?|guards?)\s*$/i;
+
+const strip = (san: string) => san.replace(/[+#!?]+$/, "");
+
+/**
+ * Legal moves the text mentions, in the order they were last mentioned (most recent
+ * last), at most `limit`. "Nf6" counts for "Ndf6" when only one knight can go there.
+ */
+export function mentionedMoves(text: string, legalMoves: string[], limit = 4): string[] {
+  const byStripped = new Map(legalMoves.map((m) => [strip(m), m]));
+  const seen: string[] = [];
+  for (const match of text.matchAll(SAN_TOKEN)) {
+    const token = match[1];
+    const before = text.slice(0, (match.index ?? 0) + match[0].indexOf(token));
+    const isBareSquare = /^[a-h][1-8]$/.test(token);
+    if (isBareSquare && SQUARE_CONTEXT.test(before)) continue;
+
+    let legal = byStripped.get(token);
+    if (!legal && /^[KQRBN]/.test(token)) {
+      const piece = token[0];
+      const dest = token.slice(-2);
+      const capture = token.includes("x");
+      const options = legalMoves.filter((m) => {
+        const s = strip(m);
+        return s[0] === piece && s.slice(-2) === dest && (!capture || s.includes("x"));
+      });
+      if (options.length === 1) legal = options[0];
+    }
+    if (!legal) continue;
+    const at = seen.indexOf(legal);
+    if (at !== -1) seen.splice(at, 1);
+    seen.push(legal);
+  }
+  return seen.slice(-limit);
+}
+
+/** The newest few sentences of a long stream of thought, so the panel shows where it is now. */
+export function tailParagraphs(text: string, maxChars = 700): string[] {
+  const clean = text.replace(/\*\*/g, "").replace(/\r/g, "").trim();
+  if (!clean) return [];
+  const paras = clean.split(/\n\s*\n|\n(?=[-*•\d])/).map((p) => p.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const out: string[] = [];
+  let used = 0;
+  for (let i = paras.length - 1; i >= 0 && used < maxChars; i--) {
+    let p = paras[i];
+    if (used + p.length > maxChars) {
+      const cut = p.slice(p.length - (maxChars - used));
+      const sentence = cut.indexOf(". ");
+      p = "…" + (sentence !== -1 && sentence < cut.length - 20 ? cut.slice(sentence + 2) : cut).trimStart();
+    }
+    out.unshift(p);
+    used += p.length;
+  }
+  return out;
+}

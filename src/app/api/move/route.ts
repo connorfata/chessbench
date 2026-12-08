@@ -10,7 +10,9 @@ import { buildTurnPrompt, getDefaultSkillMarkdown } from "@/lib/skills";
 import {
   MoveRequestSchema,
   type IllegalMoveResponse,
+  type MoveRequest,
   type MoveResponse,
+  type MoveStreamEvent,
 } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -20,10 +22,12 @@ export const runtime = "nodejs";
  * legal move, this returns 422 with the rejected move and the client asks again
  * (passing `rejectedMove`) while that side's clock keeps running. Retrying here
  * instead would hide the re-ask from the UI and from the clock.
+ *
+ * With `stream: true` the answer is newline-delimited JSON: the model's reasoning and
+ * answer text as they are written, then one `result` event with the status and body
+ * this endpoint would otherwise have returned.
  */
 export async function POST(request: Request) {
-  const startedAt = Date.now();
-
   let rawBody: unknown;
   try {
     rawBody = await request.json();
@@ -43,31 +47,64 @@ export async function POST(request: Request) {
   }
 
   const input = parsed.data;
+  if (!input.stream) {
+    const { status, body } = await playTurn(input);
+    return NextResponse.json(body, { status });
+  }
 
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (event: MoveStreamEvent) => {
+        try {
+          controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
+        } catch {
+          // The client went away (its clock ran out); finish quietly.
+        }
+      };
+      const { status, body } = await playTurn(input, (d) => {
+        if (d.reasoning) send({ type: "reasoning", text: d.reasoning });
+        if (d.content) send({ type: "content", text: d.content });
+      });
+      send({ type: "result", status, body } as MoveStreamEvent);
+      try {
+        controller.close();
+      } catch {
+        // already closed
+      }
+    },
+  });
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Accel-Buffering": "no",
+    },
+  });
+}
+
+type TurnOutcome = { status: number; body: MoveResponse | IllegalMoveResponse | { error: string } };
+
+async function playTurn(
+  input: MoveRequest,
+  onDelta?: (d: { reasoning?: string; content?: string }) => void
+): Promise<TurnOutcome> {
+  const startedAt = Date.now();
   let chess;
   try {
     chess = loadChessPosition(input.fen, input.pgn);
   } catch (err) {
-    return NextResponse.json(
-      { error: `Invalid FEN/PGN: ${(err as Error).message}` },
-      { status: 400 }
-    );
+    return { status: 400, body: { error: `Invalid FEN/PGN: ${(err as Error).message}` } };
   }
 
   const currentStatus = evaluateGameStatus(chess);
   if (currentStatus.status !== "active") {
-    return NextResponse.json(
-      { error: `Game is already finished (${currentStatus.status}).` },
-      { status: 409 }
-    );
+    return { status: 409, body: { error: `Game is already finished (${currentStatus.status}).` } };
   }
 
   const legalMoves = chess.moves();
   if (legalMoves.length === 0) {
-    return NextResponse.json(
-      { error: "No legal moves available in this position." },
-      { status: 409 }
-    );
+    return { status: 409, body: { error: "No legal moves available in this position." } };
   }
 
   const systemPrompt =
@@ -81,6 +118,7 @@ export async function POST(request: Request) {
     ascii: chess.ascii(),
     turn: chess.turn(),
     legalMoves,
+    clocks: input.clocks,
   });
 
   const userPrompt = input.rejectedMove
@@ -91,24 +129,27 @@ export async function POST(request: Request) {
       ].join("\n")
     : turnPrompt;
 
+  const resolvedApiKey =
+    input.apiKey?.trim() ||
+    (input.provider === "openrouter" ? process.env.OPENROUTER_API_KEY : undefined);
+
   let result;
   try {
     result = await requestModelMove({
       provider: input.provider,
       model: input.model,
-      apiKey: input.apiKey,
+      apiKey: resolvedApiKey,
       baseUrl: input.baseUrl,
       systemPrompt,
       userPrompt,
       legalMoves,
       temperature: input.temperature,
       timeoutMs: input.timeoutMs,
+      reason: true,
+      onDelta,
     });
   } catch (err) {
-    return NextResponse.json(
-      { error: (err as Error).message || "Provider request failed." },
-      { status: 502 }
-    );
+    return { status: 502, body: { error: (err as Error).message || "Provider request failed." } };
   }
 
   const telemetry = {
@@ -117,12 +158,10 @@ export async function POST(request: Request) {
     latencyMs: Date.now() - startedAt,
     inputTokens: result.inputTokens,
     outputTokens: result.outputTokens,
-    estimatedCostUsd: estimateCostUsd(
-      input.provider,
-      input.model,
-      result.inputTokens,
-      result.outputTokens
-    ),
+    // OpenRouter reports the real charge; otherwise price the tokens from the presets.
+    estimatedCostUsd:
+      result.costUsd ??
+      estimateCostUsd(input.provider, input.model, result.inputTokens, result.outputTokens),
   };
 
   const resolved = resolveLegalMove(result.rawMove, chess);
@@ -132,7 +171,7 @@ export async function POST(request: Request) {
       rejectedMove: result.rawMove.slice(0, 40),
       telemetry,
     };
-    return NextResponse.json(body, { status: 422 });
+    return { status: 422, body };
   }
 
   const applied = applyLegalMove(input.fen, input.pgn, resolved.san);
@@ -140,6 +179,7 @@ export async function POST(request: Request) {
   const response: MoveResponse = {
     move: applied.move,
     thought: result.thought,
+    analysis: result.analysis,
     nextFen: applied.nextFen,
     nextPgn: applied.nextPgn,
     turn: applied.turn,
@@ -151,5 +191,5 @@ export async function POST(request: Request) {
     telemetry,
   };
 
-  return NextResponse.json(response);
+  return { status: 200, body: response };
 }

@@ -8,6 +8,15 @@ description: Canonical ChessBench skill given identically to both competing mode
 
 You are competing in a head-to-head **ChessBench** match. Both you and your opponent receive this exact same skill file and the complete list of legal moves on every turn. Play to win.
 
+## How You Win
+
+Your objective is to win the game, legally:
+
+- **Checkmate** your opponent, or
+- **Win on time**: each side has 5 minutes for the whole game, and a side whose clock reaches 0:00 loses.
+
+Your clock runs while you think and while you write your answer, including every re-ask after an illegal move. You see both clocks on every turn. Deciding how deep to think on each move is part of the game: a brilliant move that costs you your clock still loses.
+
 ## Turn Protocol
 
 1. You will be given:
@@ -19,10 +28,13 @@ You are competing in a head-to-head **ChessBench** match. Both you and your oppo
 
 ```json
 {
+  "analysis": "<think out loud in 2-4 short sentences: what the position needs and the candidate moves you are weighing, written in SAN>",
   "move": "<exact SAN string from legal_moves>",
-  "thought": "<1-2 concise sentences explaining your tactical or strategic plan>"
+  "thought": "<one sentence: the idea behind the move you chose>"
 }
 ```
+
+Write `analysis` first. Spectators read it live while your clock runs, so name the moves you are comparing (for example `Nxc3`, `f5`, `Ndf6`) and why one beats the others. Keep it short: your clock is running.
 
 ## Decision Checklist (Evaluate Before Choosing)
 
