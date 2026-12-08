@@ -863,6 +863,35 @@ p {
   width: 100%;
 }
 
+.key-edit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.idle-bar {
+  position: fixed;
+  top: 24px;
+  right: 24px;
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.primary-pill {
+  background: var(--live);
+  color: var(--on-live);
+  border-color: transparent;
+  font-weight: 600;
+}
+
+.primary-pill:hover {
+  background: var(--live);
+  filter: brightness(1.06);
+}
+
 .input {
   height: 44px;
   width: 100%;
@@ -910,19 +939,20 @@ p {
 
 .picker {
   position: absolute;
-  top: calc(100% + 8px);
+  top: 0;
+  left: 0;
+  right: 0;
   z-index: 5;
-  width: 420px;
-  max-width: calc(100vw - 48px);
+  width: 100%;
   display: flex;
   flex-direction: column;
   gap: 10px;
   padding: 12px;
   background: var(--surface-raised);
-  border: 1px solid rgb(255 255 255 / 10%);
+  border: 1px solid rgb(255 255 255 / 12%);
   border-radius: 20px;
-  box-shadow: 0 30px 80px rgb(0 0 0 / 65%);
-  animation: rise 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  box-shadow: 0 30px 80px rgb(0 0 0 / 75%);
+  animation: rise 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .picker.left {

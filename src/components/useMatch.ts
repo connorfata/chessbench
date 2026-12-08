@@ -158,6 +158,8 @@ export function useMatch(apiKey: string) {
   const [state, setState] = useState<MatchState>(initial);
   // Bumped on every new match; a turn that finds a different token stops quietly.
   const token = useRef(0);
+  const apiKeyRef = useRef(apiKey);
+  apiKeyRef.current = apiKey;
   const stateRef = useRef(state);
   useEffect(() => {
     stateRef.current = state;
@@ -207,6 +209,8 @@ export function useMatch(apiKey: string) {
       const begunAt = performance.now();
       const budget = start.clocks[side];
       let rejectedMove: string | null = null;
+      let consecutive422 = 0;
+      let consecutive502 = 0;
 
       while (token.current === myToken) {
         const left = budget - (performance.now() - begunAt);
@@ -230,7 +234,7 @@ export function useMatch(apiKey: string) {
               pgn: start.pgn,
               provider: "openrouter",
               model: pick.id,
-              apiKey,
+              apiKey: apiKeyRef.current,
               timeoutMs: Math.min(300_000, Math.max(1000, Math.floor(left))),
               clocks: { self: Math.floor(left), opponent: Math.floor(start.clocks[other(side)]) },
               ...(rejectedMove ? { rejectedMove } : {}),
@@ -305,20 +309,35 @@ export function useMatch(apiKey: string) {
         if (res.status === 422) {
           const illegal = body as IllegalMoveResponse;
           cost.current += illegal.telemetry?.estimatedCostUsd ?? 0;
-          rejectedMove = illegal.rejectedMove ?? "?";
+          rejectedMove = illegal.rejectedMove || null;
+          consecutive422 += 1;
+          if (consecutive422 >= 4) {
+            setState((s) => ({
+              ...s,
+              phase: "idle",
+              error: `${pick.label} couldn't return a legal move after 4 attempts (${rejectedMove ? `last tried "${rejectedMove}"` : "empty answer"}). Pick another model or try again.`,
+              retry: null,
+              live: null,
+              costUsd: cost.current,
+            }));
+            token.current += 1;
+            return;
+          }
           setState((s) => ({ ...s, retry: { side, rejectedMove }, live: null, costUsd: cost.current }));
+          await sleep(750);
           continue;
         }
 
         const message = (body as { error?: string }).error ?? `HTTP ${res.status}`;
-        if (res.status !== 502 || isFatalProviderError(message)) {
+        consecutive502 += 1;
+        if (res.status !== 502 || isFatalProviderError(message) || consecutive502 >= 3) {
           setState((s) => ({ ...s, phase: "idle", error: describeProviderError(message), retry: null, live: null }));
           token.current += 1;
           return;
         }
-        // Rate limit or provider hiccup: the clock keeps running while we ask again.
+        // Rate limit or provider hiccup: brief backoff while the clock runs.
         setState((s) => ({ ...s, retry: { side, rejectedMove: null } }));
-        await sleep(1000);
+        await sleep(1200);
       }
 
       if (token.current !== myToken) return;
@@ -341,7 +360,8 @@ export function useMatch(apiKey: string) {
     void playTurn(token.current);
   }, [state.phase, state.fen, playTurn]);
 
-  const start = useCallback((white: Pick, black: Pick) => {
+  const start = useCallback((white: Pick, black: Pick, keyOverride?: string) => {
+    if (typeof keyOverride === "string") apiKeyRef.current = keyOverride;
     token.current += 1;
     inFlight.current = null;
     totals.current = { w: { moves: 0, thinkMs: 0 }, b: { moves: 0, thinkMs: 0 } };

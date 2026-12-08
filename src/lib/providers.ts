@@ -122,7 +122,10 @@ export function estimateCostUsd(
   return Number((inCost + outCost).toFixed(6));
 }
 
-export function parseMoveJson(text: string): { move: string; thought: string; analysis: string } {
+export function parseMoveJson(
+  text: string,
+  legalMoves?: string[]
+): { move: string; thought: string; analysis: string } {
   const cleaned = text.trim();
 
   // Try direct JSON parse
@@ -165,6 +168,17 @@ export function parseMoveJson(text: string): { move: string; thought: string; an
       thought: thoughtMatch ? thoughtMatch[1].trim() : "",
       analysis: partialJsonString(cleaned, "analysis").trim(),
     };
+  }
+
+  // If a plain-text model answered in prose, check for an exact SAN move token at the end
+  if (legalMoves && legalMoves.length > 0 && cleaned.length > 0) {
+    const byLength = [...legalMoves].sort((a, b) => b.length - a.length);
+    for (const san of byLength) {
+      const escaped = san.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (new RegExp(`(^|[\\s\`"*:(])${escaped}([\\s\`"*.,;!?:)]|$)`).test(cleaned)) {
+        return { move: san, thought: cleaned.slice(0, 180), analysis: "" };
+      }
+    }
   }
 
   // If the model returned a bare move token
@@ -228,17 +242,21 @@ async function callOpenAICompatible(
   headers: Record<string, string>,
   params: ProviderCallParams,
   format: AnswerFormat,
-  isOpenRouter = false
+  isOpenRouter = false,
+  opts: { maxTokens?: number; enableReasoning?: boolean; shrunk402?: boolean } = {}
 ): Promise<ProviderCallResult> {
   const stream = Boolean(params.onDelta);
+  const maxTokens = opts.maxTokens ?? 4096;
+  const enableReasoning = opts.enableReasoning ?? Boolean(isOpenRouter && params.reason);
+
   const body: Record<string, unknown> = {
     ...(stream ? { stream: true } : {}),
     // OpenRouter reports what each call cost; OpenAI only counts tokens.
     ...(isOpenRouter ? { usage: { include: true } } : stream ? { stream_options: { include_usage: true } } : {}),
     model: params.model,
     temperature: params.temperature,
-    max_tokens: 6144,
-    ...(isOpenRouter && params.reason ? { reasoning: { enabled: true } } : {}),
+    max_tokens: maxTokens,
+    ...(enableReasoning ? { reasoning: { enabled: true } } : {}),
     messages: [
       { role: "system", content: params.systemPrompt },
       { role: "user", content: params.userPrompt },
@@ -255,13 +273,35 @@ async function callOpenAICompatible(
 
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
+    // If OpenRouter says our balance can afford fewer max_tokens, shrink and retry once.
+    if (res.status === 402 && !opts.shrunk402) {
+      const m = errText.match(/can only afford\s+(\d+)/i);
+      const affordable = m ? Number(m[1]) : 0;
+      if (affordable >= 256) {
+        return callOpenAICompatible(endpoint, headers, params, format, isOpenRouter, {
+          ...opts,
+          maxTokens: Math.max(256, Math.min(maxTokens, affordable - 64)),
+          shrunk402: true,
+        });
+      }
+    }
     const next = nextAnswerFormat(format, res.status, errText);
-    if (next) return callOpenAICompatible(endpoint, headers, params, next, isOpenRouter);
+    if (next) {
+      return callOpenAICompatible(endpoint, headers, params, next, isOpenRouter, opts);
+    }
+    // Some models reject `reasoning: { enabled: true }` even in plain mode; retry once without it.
+    if (enableReasoning && (res.status === 400 || res.status === 404 || res.status === 422)) {
+      return callOpenAICompatible(endpoint, headers, params, "strict", isOpenRouter, {
+        ...opts,
+        enableReasoning: false,
+      });
+    }
     throw new Error(`Provider HTTP ${res.status}: ${errText.slice(0, 300)}`);
   }
 
   type Usage = { prompt_tokens?: number; completion_tokens?: number; cost?: number };
   let content = "";
+  let reasoningAccum = "";
   let usage: Usage | undefined;
 
   if (stream && res.body) {
@@ -281,7 +321,13 @@ async function callOpenAICompatible(
         const payload = line.slice(5).trim();
         if (payload === "[DONE]") continue;
         let chunk: {
-          choices?: Array<{ delta?: { content?: string | null; reasoning?: string | null } }>;
+          choices?: Array<{
+            delta?: {
+              content?: string | null;
+              reasoning?: string | null;
+              reasoning_content?: string | null;
+            };
+          }>;
           usage?: Usage;
           error?: { message?: string; code?: number };
         };
@@ -292,7 +338,11 @@ async function callOpenAICompatible(
         }
         if (chunk.error) throw new Error(`Provider HTTP ${chunk.error.code ?? 500}: ${chunk.error.message ?? "stream error"}`);
         const delta = chunk.choices?.[0]?.delta;
-        if (delta?.reasoning) params.onDelta?.({ reasoning: delta.reasoning });
+        const rText = delta?.reasoning ?? delta?.reasoning_content ?? null;
+        if (rText) {
+          reasoningAccum += rText;
+          params.onDelta?.({ reasoning: rText });
+        }
         if (delta?.content) {
           content += delta.content;
           params.onDelta?.({ content: delta.content });
@@ -302,19 +352,38 @@ async function callOpenAICompatible(
     }
   } else {
     const data = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
+      choices?: Array<{
+        message?: {
+          content?: string;
+          reasoning?: string;
+          reasoning_content?: string;
+        };
+      }>;
       usage?: Usage;
     };
     content = data.choices?.[0]?.message?.content ?? "";
+    reasoningAccum =
+      data.choices?.[0]?.message?.reasoning ??
+      data.choices?.[0]?.message?.reasoning_content ??
+      "";
     usage = data.usage;
   }
 
-  const { move, thought, analysis } = parseMoveJson(content);
+  // If a reasoning model burned all max_tokens inside reasoning and returned empty content,
+  // retry once without reasoning so it immediately outputs a move instead of 422-looping.
+  if (!content.trim() && enableReasoning) {
+    return callOpenAICompatible(endpoint, headers, params, format, isOpenRouter, {
+      ...opts,
+      enableReasoning: false,
+    });
+  }
+
+  const { move, thought, analysis } = parseMoveJson(content, params.legalMoves);
 
   return {
     rawMove: move,
     thought,
-    analysis,
+    analysis: analysis || (reasoningAccum ? reasoningAccum.slice(-400).trim() : ""),
     inputTokens: usage?.prompt_tokens ?? 0,
     outputTokens: usage?.completion_tokens ?? 0,
     ...(typeof usage?.cost === "number" ? { costUsd: usage.cost } : {}),

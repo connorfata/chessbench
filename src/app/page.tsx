@@ -66,7 +66,7 @@ export default function HomePage() {
     setApiKey(key);
     setPicks({ white, black });
     setOverlay(null);
-    start(white, black);
+    start(white, black, key);
   };
 
   const newMatch = () => {
@@ -102,6 +102,17 @@ export default function HomePage() {
         />
       )}
 
+      {!panelShown && overlay === null && (
+        <div className="idle-bar">
+          <button className="pill" onClick={() => setOverlay("leaderboard")}>
+            Leaderboard
+          </button>
+          <button className="pill primary-pill" onClick={() => setOverlay("new")}>
+            New match
+          </button>
+        </div>
+      )}
+
       {hydrated && overlay === "new" && (
         <NewMatch
           initialWhite={picks.white ?? null}
@@ -109,7 +120,7 @@ export default function HomePage() {
           initialKey={apiKey}
           error={state.error}
           onStart={begin}
-          onClose={panelShown ? () => setOverlay(null) : undefined}
+          onClose={() => setOverlay(null)}
         />
       )}
       {overlay === "leaderboard" && <Leaderboard entries={leaderboard} onClose={() => setOverlay(null)} />}

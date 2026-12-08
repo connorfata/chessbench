@@ -80,6 +80,16 @@ describe("toCatalog", () => {
       ])
     ).toEqual(["a/chat", "g/omni", "n/launch:free"]);
   });
+  it("drops image/audio/utility models even when they also emit text", () => {
+    expect(
+      ids([
+        m("google/gemini-3-pro", { name: "Google: Gemini 3 Pro" }),
+        m("google/nano-banana-3", { name: "Google: Nano Banana 3", architecture: { output_modalities: ["text", "image"] } }),
+        m("openai/gpt-5-image", { name: "OpenAI: GPT-5 Image", architecture: { output_modalities: ["text", "image"] } }),
+        m("google/lyria-3-pro", { name: "Google: Lyria 3 Pro", architecture: { output_modalities: ["text", "audio"] } }),
+      ])
+    ).toEqual(["google/gemini-3-pro"]);
+  });
   it("drops aliases, routers, batch and variants of a listed base model", () => {
     expect(
       ids([m("q/base"), m("q/base:free"), m("q/base:tee"), m("q/only:batch"), m("~q/latest"), m("openrouter/auto"), m("openrouter/fusion")])

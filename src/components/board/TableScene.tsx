@@ -4,12 +4,6 @@ import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { RGBELoader } from "three/examples/jsm/loaders/RGBELoader.js";
-import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
-import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
-import { GTAOPass } from "three/examples/jsm/postprocessing/GTAOPass.js";
-import { BokehPass } from "three/examples/jsm/postprocessing/BokehPass.js";
-import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
-import { SMAAPass } from "three/examples/jsm/postprocessing/SMAAPass.js";
 import type { AppliedMoveDetail, CapturedPieces } from "@/lib/types";
 import { planPieces, parseBoard, type PieceKey } from "./reconcile";
 
@@ -41,8 +35,17 @@ const SQ = 0.0579; // one square, metres
 const TOP = 0.0174; // board surface height
 const PIECE_TURN = Math.PI; // the asset's sides face each other once turned
 const CYAN = new THREE.Color(0x5fe3f0);
-// Camera direction for the agreed top-down hero angle, from the look point.
-const VIEW_DIR = new THREE.Vector3(0, 0.62, 0.76).normalize();
+// "Club" look: matte pieces with no pattern on a plain two-tone board, the
+// colours most chess sites use, so the position reads at a glance.
+const CLUB = {
+  white: 0xefe9de,
+  black: 0x2c2c31,
+  light: "#ebe6d6",
+  dark: "#7d9a6e",
+  frame: 0x2a2724,
+};
+// Camera direction from the look point: high enough that pieces don't hide each other.
+const VIEW_DIR = new THREE.Vector3(0, 0.8, 0.48).normalize();
 const LOOK = new THREE.Vector3(0, 0, 0.02);
 const FOV = 30;
 
@@ -74,12 +77,12 @@ interface World {
 }
 
 async function createWorld(host: HTMLDivElement): Promise<World | null> {
-  const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.VSMShadowMap;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.AgXToneMapping;
-  renderer.toneMappingExposure = 1.08;
+  renderer.toneMappingExposure = 0.82;
   renderer.domElement.style.display = "block";
   host.appendChild(renderer.domElement);
 
@@ -99,21 +102,20 @@ async function createWorld(host: HTMLDivElement): Promise<World | null> {
   // Light: a photographed studio for reflections, one soft warm key for shape and shadow.
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromEquirectangular(hdr).texture;
-  scene.environmentIntensity = 0.42;
+  scene.environmentIntensity = 0.25;
   scene.environmentRotation = new THREE.Euler(0, 1.1, 0);
   hdr.dispose();
 
-  const key = new THREE.SpotLight(0xffe6c7, 38, 4, 0.55, 0.85, 2);
-  key.position.set(-0.55, 1.25, 0.55);
+  const key = new THREE.SpotLight(0xffe6c7, 14, 4, 0.52, 0.85, 2);
+  key.position.set(-0.62, 1.15, 0.45);
   key.castShadow = true;
-  key.shadow.mapSize.set(4096, 4096);
-  key.shadow.radius = 9;
-  key.shadow.blurSamples = 24;
+  key.shadow.mapSize.set(2048, 2048);
+  key.shadow.radius = 4;
   key.shadow.bias = -0.0002;
   key.shadow.normalBias = 0.002;
   key.shadow.camera.near = 0.5;
   key.shadow.camera.far = 3;
-  const rim = new THREE.SpotLight(0xffcf9a, 10, 4, 0.7, 1, 2);
+  const rim = new THREE.SpotLight(0xffcf9a, 4.5, 4, 0.7, 1, 2);
   rim.position.set(0.6, 0.55, -0.9);
   rim.target.position.set(0, 0.05, 0);
   scene.add(key, key.target, rim, rim.target);
@@ -135,7 +137,7 @@ async function createWorld(host: HTMLDivElement): Promise<World | null> {
       normalMap: tex("nor_gl"),
       roughnessMap: tex("Rough"),
       roughness: 0.9,
-      color: 0x6e5a4c,
+      color: 0x4b3c31,
     })
   );
   table.rotation.x = -Math.PI / 2;
@@ -147,7 +149,7 @@ async function createWorld(host: HTMLDivElement): Promise<World | null> {
       depthWrite: false,
       vertexShader: "varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }",
       fragmentShader:
-        "varying vec2 vUv; void main(){ float d=distance(vUv,vec2(.5)); gl_FragColor=vec4(0.,0.,0.,smoothstep(.05,.2,d)*.94); }",
+        "varying vec2 vUv; void main(){ float d=distance(vUv,vec2(.5)); gl_FragColor=vec4(0.,0.,0.,smoothstep(.12,.32,d)*.7); }",
     })
   );
   vignette.rotation.x = -Math.PI / 2;
@@ -173,7 +175,53 @@ async function createWorld(host: HTMLDivElement): Promise<World | null> {
     templates.set(k, [...(templates.get(k) ?? []), child]);
     root.remove(child);
   }
-  scene.add(root);
+
+  // Club skin: one matte material per side, and a flat board in place of the marble one.
+  const pieceMat = (color: number, roughness: number) =>
+    new THREE.MeshStandardMaterial({ color, roughness, metalness: 0 });
+  const whiteMat = pieceMat(CLUB.white, 0.5);
+  const blackMat = pieceMat(CLUB.black, 0.42);
+  for (const [k, list] of templates) {
+    for (const obj of list) {
+      obj.traverse((c) => {
+        if ((c as THREE.Mesh).isMesh) (c as THREE.Mesh).material = k[0] === "w" ? whiteMat : blackMat;
+      });
+    }
+  }
+  const marble = root.getObjectByName("board");
+  if (marble) marble.visible = false;
+  const squaresTex = (() => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 1024;
+    const g = c.getContext("2d")!;
+    const s = 1024 / 8;
+    for (let f = 0; f < 8; f++) {
+      for (let r = 0; r < 8; r++) {
+        g.fillStyle = (f + r) % 2 === 0 ? CLUB.light : CLUB.dark;
+        g.fillRect(f * s, r * s, s, s);
+      }
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    return t;
+  })();
+  const W = 8 * SQ;
+  const centre = square("a1").add(new THREE.Vector3(3.5 * SQ, 0, -3.5 * SQ));
+  const squares = new THREE.Mesh(
+    new THREE.PlaneGeometry(W, W),
+    new THREE.MeshStandardMaterial({ map: squaresTex, roughness: 0.62 })
+  );
+  squares.rotation.x = -Math.PI / 2;
+  squares.position.set(centre.x, TOP + 0.0002, centre.z);
+  squares.receiveShadow = true;
+  const boardEdge = new THREE.Mesh(
+    new THREE.BoxGeometry(W + 0.05, TOP, W + 0.05),
+    new THREE.MeshStandardMaterial({ color: CLUB.frame, roughness: 0.5 })
+  );
+  boardEdge.position.set(centre.x, TOP / 2, centre.z);
+  boardEdge.castShadow = boardEdge.receiveShadow = true;
+  scene.add(root, boardEdge, squares);
 
   const spare = new Map<PieceKey, THREE.Object3D[]>(
     [...templates].map(([k, list]) => [k, [...list]])
@@ -241,19 +289,7 @@ async function createWorld(host: HTMLDivElement): Promise<World | null> {
   const highlights = new THREE.Group();
   scene.add(highlights);
 
-  // Post: ambient occlusion for contact, a whisper of depth of field, SMAA.
-  const composer = new EffectComposer(renderer);
-  composer.addPass(new RenderPass(scene, camera));
-  const gtao = new GTAOPass(scene, camera, 1, 1);
-  gtao.updateGtaoMaterial({ radius: 0.03, distanceExponent: 1.4, thickness: 0.6, scale: 1.2 });
-  gtao.blendIntensity = 0.9;
-  composer.addPass(gtao);
-  const bokeh = new BokehPass(scene, camera, { focus: 1, aperture: 0.004, maxblur: 0.006 });
-  composer.addPass(bokeh);
-  composer.addPass(new OutputPass());
-  composer.addPass(new SMAAPass());
-
-  // ---- render on demand
+  // ---- render on demand (crisp direct WebGL, 60fps with zero post-pass stall)
   let frame = 0;
   let disposed = false;
   const tweens: Tween[] = [];
@@ -274,7 +310,7 @@ async function createWorld(host: HTMLDivElement): Promise<World | null> {
         tweens.splice(i, 1);
       }
     }
-    composer.render();
+    renderer.render(scene, camera);
     if (tweens.length) invalidate();
   }
 
@@ -283,8 +319,6 @@ async function createWorld(host: HTMLDivElement): Promise<World | null> {
     const w = host.clientWidth || 1;
     const h = host.clientHeight || 1;
     renderer.setSize(w, h, false);
-    composer.setSize(w, h);
-    gtao.setSize(w, h);
     camera.aspect = w / h;
     // Fit the board (plus captured pieces beside it) into the area the panel leaves
     // free, and centre it there with a view offset.
@@ -296,7 +330,6 @@ async function createWorld(host: HTMLDivElement): Promise<World | null> {
     camera.lookAt(LOOK);
     camera.setViewOffset(w, h, reserve.right / 2, reserve.bottom / 2, w, h);
     camera.updateProjectionMatrix();
-    (bokeh.uniforms as Record<string, THREE.IUniform>).focus.value = dist;
     invalidate();
   };
   const ro = new ResizeObserver(layout);
@@ -361,11 +394,14 @@ async function createWorld(host: HTMLDivElement): Promise<World | null> {
       ((child as THREE.Mesh).material as THREE.Material).dispose();
     }
     if (lastMove) {
-      const ends = [lastMove.from, lastMove.to];
-      ends.forEach((sq, i) => {
-        const dest = i === 1;
-        highlights.add(flat(new THREE.Mesh(fillGeo, overlay(CYAN.clone().multiplyScalar(1.35), dest ? 0.5 : 0.3, -2, glowTex)), sq, 0.0008));
-        highlights.add(flat(new THREE.Mesh(ringGeo, overlay(CYAN.clone().multiplyScalar(1.6), dest ? 0.95 : 0.55, -3)), sq, 0.001));
+      const trail = lastMove.pathSquares?.length ? lastMove.pathSquares : [lastMove.from, lastMove.to];
+      trail.forEach((sq, i) => {
+        const dest = i === trail.length - 1;
+        const origin = i === 0;
+        const fillOp = dest ? 0.5 : origin ? 0.28 : 0.36;
+        const ringOp = dest ? 0.95 : origin ? 0.55 : 0.65;
+        highlights.add(flat(new THREE.Mesh(fillGeo, overlay(CYAN.clone().multiplyScalar(1.35), fillOp, -2, glowTex)), sq, 0.0008));
+        highlights.add(flat(new THREE.Mesh(ringGeo, overlay(CYAN.clone().multiplyScalar(1.6), ringOp, -3)), sq, 0.001));
       });
     }
     for (const sq of new Set(candidates)) {
@@ -412,7 +448,6 @@ async function createWorld(host: HTMLDivElement): Promise<World | null> {
       disposed = true;
       if (frame) cancelAnimationFrame(frame);
       ro.disconnect();
-      composer.dispose();
       pmrem.dispose();
       renderer.dispose();
       renderer.domElement.remove();

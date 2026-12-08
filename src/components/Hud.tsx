@@ -428,6 +428,7 @@ export function NewMatch({
   onClose?: () => void;
 }) {
   const [catalog, setCatalog] = useState<CatalogModel[]>([]);
+  const [catalogLoaded, setCatalogLoaded] = useState(false);
   const [hasLocalKey, setHasLocalKey] = useState(false);
   const [hiddenBySettings, setHiddenBySettings] = useState(0);
   const [white, setWhite] = useState<Pick | null>(initialWhite);
@@ -439,16 +440,24 @@ export function NewMatch({
 
   // With a key, the list is what this OpenRouter account can actually run.
   useEffect(() => {
+    const controller = new AbortController();
     const saved = initialKey.trim();
-    fetch("/api/models", { headers: saved ? { "x-openrouter-key": saved } : {} })
+    fetch("/api/models", {
+      headers: saved ? { "x-openrouter-key": saved } : {},
+      signal: controller.signal,
+    })
       .then((r) => r.json())
       .then((d) => {
         const live: CatalogModel[] = d.catalog ?? [];
         setCatalog(live.length ? live : presetsAsCatalog(d.models ?? []));
         setHiddenBySettings(Number(d.hiddenBySettings) || 0);
         setHasLocalKey(Boolean(d.hasLocalOpenRouterKey));
+        setCatalogLoaded(true);
       })
-      .catch(() => {});
+      .catch(() => {
+        setCatalogLoaded(true);
+      });
+    return () => controller.abort();
   }, [initialKey]);
 
   // First visit: the newest Gemini against the newest Claude.
@@ -524,16 +533,34 @@ export function NewMatch({
               <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden>
                 <path d="M12 3v18M17 7.5c0-1.9-2.2-3-5-3s-5 1.1-5 3 2.2 2.8 5 3.4 5 1.6 5 3.6-2.2 3-5 3-5-1.1-5-3" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
               </svg>
-              {total === null ? "Cost shows once both models are picked" : `About ${formatUsd(total)} for this game`}
+              {total === null
+                ? !catalogLoaded && white && black
+                  ? "Loading model pricing…"
+                  : "Cost shows once both models are picked"
+                : `About ${formatUsd(total)} for this game`}
             </span>
             <span className="muted">Estimate · long games cost more</span>
           </div>
           <div className="term key">
             {showKeyInput ? (
               <div className="key-edit">
-                <label htmlFor="or-key" className="term-label">
-                  <KeyIcon /> OpenRouter key
-                </label>
+                <div className="key-edit-head">
+                  <label htmlFor="or-key" className="term-label">
+                    <KeyIcon /> OpenRouter key
+                  </label>
+                  {(hasKey || hasLocalKey) && (
+                    <button
+                      type="button"
+                      className="link"
+                      onClick={() => {
+                        setKey(initialKey);
+                        setEditingKey(false);
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
                 <input
                   id="or-key"
                   className="input"
@@ -734,11 +761,24 @@ function ModelPicker({
         />
       </div>
       <div className="lab-filters">
-        <button type="button" className={`lab-chip all ${lab === null ? "on" : ""}`} onClick={() => setLab(null)}>
+        <button
+          type="button"
+          className={`lab-chip all ${lab === null ? "on" : ""}`}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setLab(null)}
+        >
           All
         </button>
         {labs.map((k) => (
-          <button type="button" key={k} className={`lab-chip ${lab === k ? "on" : ""}`} onClick={() => setLab(lab === k ? null : k)} aria-label={labOf(`${k}/x`).name} title={labOf(`${k}/x`).name}>
+          <button
+            type="button"
+            key={k}
+            className={`lab-chip ${lab === k ? "on" : ""}`}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setLab(lab === k ? null : k)}
+            aria-label={labOf(`${k}/x`).name}
+            title={labOf(`${k}/x`).name}
+          >
             <LabLogo modelId={`${k}/x`} size={15} tile={null} />
           </button>
         ))}

@@ -32,18 +32,20 @@ export interface RawModel {
 // OpenRouter's own routers pick a model per request, so they can't be rated. Its
 // unnamed preview models also live under openrouter/ and are kept.
 const ROUTER = /^openrouter\/(auto|fusion|pareto|free|bodybuilder)(-|$)/;
+// Non-chat media, audio, image, embedding, moderation, and single-purpose utility models.
+const NON_CHESS_MODEL =
+  /(image|audio|tts|whisper|lyria|nano-banana|flux|dall-e|sora|veo|midjourney|imagen|embed|rerank|guard|moderation|transcribe|speech|voice|music|summarize|extract)/i;
 
 /**
- * Every OpenRouter model that can play: anything that answers in text. Only
- * entries that aren't a separate model are dropped: "~" aliases for another model,
- * routers, a ":variant" (":free", ":tee") when its base model is listed, and
- * ":batch", which can't answer while a clock runs. Newest first.
+ * Every OpenRouter chat model that can play chess: text-only output, excluding
+ * image/audio/video generators, routers, "~" aliases, and ":batch" variants. Newest first.
  */
 export function toCatalog(raw: RawModel[]): CatalogModel[] {
   const ids = new Set(raw.map((m) => m.id));
   return raw
     .filter((m) => typeof m.id === "string" && m.id.length > 0)
     .filter((m) => !m.id.startsWith("~") && !ROUTER.test(m.id))
+    .filter((m) => !NON_CHESS_MODEL.test(m.id) && !NON_CHESS_MODEL.test(m.name ?? ""))
     .filter((m) => {
       if (!m.id.includes(":")) return true;
       const [base, variant] = m.id.split(":");
