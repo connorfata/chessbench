@@ -196,11 +196,38 @@ function buildMoveJsonSchema(legalMoves: string[]) {
   };
 }
 
+/**
+ * How the answer is constrained: a strict schema whose `move` enum is the legal
+ * moves, plain JSON mode, or nothing (the prompt still asks for JSON). Models that
+ * reject one get the next, so every model on OpenRouter can play.
+ */
+export type AnswerFormat = "strict" | "json" | "plain";
+
+/** The format to retry with after a refusal of `format`, or null to give up. */
+export function nextAnswerFormat(format: AnswerFormat, status: number, errText: string): AnswerFormat | null {
+  // OpenRouter answers 404 "No endpoints found that support …" for unsupported parameters.
+  const unsupported = status === 400 || status === 422 || (status === 404 && /support|parameter/i.test(errText));
+  if (!unsupported) return null;
+  return format === "strict" ? "json" : format === "json" ? "plain" : null;
+}
+
+function responseFormat(format: AnswerFormat, legalMoves: string[]) {
+  if (format === "strict") {
+    return {
+      response_format: {
+        type: "json_schema",
+        json_schema: { name: "chess_move", strict: true, schema: buildMoveJsonSchema(legalMoves) },
+      },
+    };
+  }
+  return format === "json" ? { response_format: { type: "json_object" } } : {};
+}
+
 async function callOpenAICompatible(
   endpoint: string,
   headers: Record<string, string>,
   params: ProviderCallParams,
-  useStrictSchema: boolean,
+  format: AnswerFormat,
   isOpenRouter = false
 ): Promise<ProviderCallResult> {
   const stream = Boolean(params.onDelta);
@@ -210,22 +237,13 @@ async function callOpenAICompatible(
     ...(isOpenRouter ? { usage: { include: true } } : stream ? { stream_options: { include_usage: true } } : {}),
     model: params.model,
     temperature: params.temperature,
-    // No max_tokens: a long think costs clock time, and running out of clock loses.
+    max_tokens: 6144,
     ...(isOpenRouter && params.reason ? { reasoning: { enabled: true } } : {}),
     messages: [
       { role: "system", content: params.systemPrompt },
       { role: "user", content: params.userPrompt },
     ],
-    response_format: useStrictSchema
-      ? {
-          type: "json_schema",
-          json_schema: {
-            name: "chess_move",
-            strict: true,
-            schema: buildMoveJsonSchema(params.legalMoves),
-          },
-        }
-      : { type: "json_object" },
+    ...responseFormat(format, params.legalMoves),
   };
 
   const res = await fetch(endpoint, {
@@ -237,10 +255,8 @@ async function callOpenAICompatible(
 
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
-    // Some OpenRouter models don't support strict json_schema; fall back to json_object once
-    if (useStrictSchema && (res.status === 400 || res.status === 422)) {
-      return callOpenAICompatible(endpoint, headers, params, false, isOpenRouter);
-    }
+    const next = nextAnswerFormat(format, res.status, errText);
+    if (next) return callOpenAICompatible(endpoint, headers, params, next, isOpenRouter);
     throw new Error(`Provider HTTP ${res.status}: ${errText.slice(0, 300)}`);
   }
 
@@ -480,7 +496,7 @@ export async function requestModelMove(
           "X-Title": "ChessBench",
         },
         params,
-        true,
+        "strict",
         true
       );
     }
@@ -491,7 +507,7 @@ export async function requestModelMove(
         `${base}/chat/completions`,
         { Authorization: `Bearer ${params.apiKey}` },
         params,
-        true
+        "strict"
       );
     }
     case "anthropic":

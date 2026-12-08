@@ -1,57 +1,51 @@
 import { NextResponse } from "next/server";
-import type { CatalogModel } from "@/lib/catalog";
-import { shortLabel } from "@/lib/match";
+import { toCatalog, type CatalogModel, type RawModel } from "@/lib/catalog";
 import { DEFAULT_MODEL_PRESETS } from "@/lib/providers";
 
-export const revalidate = 3600;
+// Fetched fresh on every request: a model OpenRouter adds is pickable the moment
+// it's listed, so it can be put on the board straight away.
+export const dynamic = "force-dynamic";
 
-interface RawModel {
-  id: string;
-  name?: string;
-  created?: number;
-  pricing?: { prompt?: string; completion?: string };
-  supported_parameters?: string[];
-  architecture?: { output_modalities?: string[] };
+async function list(url: string, key?: string): Promise<RawModel[] | null> {
+  try {
+    const res = await fetch(url, {
+      cache: "no-store",
+      headers: key ? { Authorization: `Bearer ${key}` } : {},
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { data?: RawModel[] };
+    return data.data ?? [];
+  } catch {
+    return null;
+  }
 }
 
 /**
- * Presets plus OpenRouter's live catalogue (public, no key needed), newest first,
- * with what the picker shows: price per token and whether the model reasons.
+ * Every OpenRouter model that can play (see toCatalog), newest first. With a key
+ * (the browser's, sent as x-openrouter-key, or .env.local's) the list is the
+ * account's own: models its privacy settings block are left out and counted, since
+ * they would fail on the first move.
  */
-export async function GET() {
-  let catalog: CatalogModel[] = [];
-  try {
-    const res = await fetch("https://openrouter.ai/api/v1/models", {
-      next: { revalidate: 3600 },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (res.ok) {
-      const data = (await res.json()) as { data?: RawModel[] };
-      catalog = (data.data ?? [])
-        // Chess needs a text answer. Drop image/audio generators, ":free" duplicates,
-        // "~" aliases and OpenRouter's own routers (which model plays isn't fixed).
-        .filter((m) => typeof m.id === "string" && !m.id.includes(":") && !m.id.startsWith("~") && !m.id.startsWith("openrouter/"))
-        .filter((m) => {
-          const out = m.architecture?.output_modalities;
-          return !out || (out.includes("text") && !out.includes("image") && !out.includes("audio"));
-        })
-        .map((m) => ({
-          id: m.id,
-          label: shortLabel(m.name ?? m.id),
-          created: m.created ?? 0,
-          promptPrice: Math.max(0, Number(m.pricing?.prompt ?? 0) || 0),
-          completionPrice: Math.max(0, Number(m.pricing?.completion ?? 0) || 0),
-          reasoning: (m.supported_parameters ?? []).includes("reasoning"),
-        }))
-        .sort((a, b) => b.created - a.created);
-    }
-  } catch {
-    // Offline or OpenRouter down: the presets still work.
-  }
+export async function GET(request: Request) {
+  const key = request.headers.get("x-openrouter-key")?.trim() || process.env.OPENROUTER_API_KEY;
+  const [everything, mine] = await Promise.all([
+    list("https://openrouter.ai/api/v1/models"),
+    key ? list("https://openrouter.ai/api/v1/models/user", key) : Promise.resolve(null),
+  ]);
 
-  return NextResponse.json({
-    models: DEFAULT_MODEL_PRESETS,
-    catalog,
-    hasLocalOpenRouterKey: Boolean(process.env.OPENROUTER_API_KEY),
-  });
+  const all: CatalogModel[] = toCatalog(everything ?? []);
+  const catalog = mine ? toCatalog(mine) : all;
+  const usable = new Set(catalog.map((m) => m.id));
+  const hiddenBySettings = mine ? all.filter((m) => !usable.has(m.id)).length : 0;
+
+  return NextResponse.json(
+    {
+      models: DEFAULT_MODEL_PRESETS,
+      catalog,
+      hiddenBySettings,
+      hasLocalOpenRouterKey: Boolean(process.env.OPENROUTER_API_KEY),
+    },
+    { headers: { "Cache-Control": "no-store" } }
+  );
 }

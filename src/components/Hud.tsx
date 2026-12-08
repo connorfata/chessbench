@@ -2,7 +2,7 @@
 
 import { Chess } from "chess.js";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { averageMoveSeconds, estimateGameCostUsd, formatUsd, type CatalogModel } from "@/lib/catalog";
+import { averageMoveSeconds, estimateGameCostUsd, formatUsd, isNewModel, type CatalogModel } from "@/lib/catalog";
 import { FEATURED_LABS, labOf } from "@/lib/labs";
 import { CLOCK_MS, formatClock } from "@/lib/match";
 import { loadMatches, type Pick } from "@/lib/storage";
@@ -429,6 +429,7 @@ export function NewMatch({
 }) {
   const [catalog, setCatalog] = useState<CatalogModel[]>([]);
   const [hasLocalKey, setHasLocalKey] = useState(false);
+  const [hiddenBySettings, setHiddenBySettings] = useState(0);
   const [white, setWhite] = useState<Pick | null>(initialWhite);
   const [black, setBlack] = useState<Pick | null>(initialBlack);
   const [key, setKey] = useState(initialKey);
@@ -436,16 +437,19 @@ export function NewMatch({
   const [picking, setPicking] = useState<PieceColor | null>(null);
   const matches = useMemo(() => loadMatches(), []);
 
+  // With a key, the list is what this OpenRouter account can actually run.
   useEffect(() => {
-    fetch("/api/models")
+    const saved = initialKey.trim();
+    fetch("/api/models", { headers: saved ? { "x-openrouter-key": saved } : {} })
       .then((r) => r.json())
       .then((d) => {
         const live: CatalogModel[] = d.catalog ?? [];
         setCatalog(live.length ? live : presetsAsCatalog(d.models ?? []));
+        setHiddenBySettings(Number(d.hiddenBySettings) || 0);
         setHasLocalKey(Boolean(d.hasLocalOpenRouterKey));
       })
       .catch(() => {});
-  }, []);
+  }, [initialKey]);
 
   // First visit: the newest Gemini against the newest Claude.
   useEffect(() => {
@@ -491,6 +495,7 @@ export function NewMatch({
             <ModelPicker
               side={picking}
               catalog={catalog}
+              hiddenBySettings={hiddenBySettings}
               matches={matches}
               selected={picking === "w" ? white : black}
               onPick={(p) => {
@@ -625,6 +630,7 @@ function ModelSlot({
 function ModelPicker({
   side,
   catalog,
+  hiddenBySettings,
   matches,
   selected,
   onPick,
@@ -632,6 +638,7 @@ function ModelPicker({
 }: {
   side: PieceColor;
   catalog: CatalogModel[];
+  hiddenBySettings: number;
   matches: ReturnType<typeof loadMatches>;
   selected: Pick | null;
   onPick: (p: Pick) => void;
@@ -663,10 +670,17 @@ function ModelPicker({
     };
     const pool = catalog.filter((m) => (!lab || labOf(m.id).key === lab) && matchesQuery(m));
     if (terms.length || lab) return [{ title: lab && !terms.length ? labOf(`${lab}/x`).name.toUpperCase() : "RESULTS", rows: pool }];
+    // Anything released this week goes first, from any lab, so a new model can be
+    // put on the board the day it lands.
+    const fresh = pool.filter((m) => isNewModel(m));
+    const ids = new Set(fresh.map((m) => m.id));
     const featured: CatalogModel[] = [];
-    for (const k of FEATURED_LABS) featured.push(...pool.filter((m) => labOf(m.id).key === k).slice(0, 2));
-    const ids = new Set(featured.map((m) => m.id));
+    for (const k of FEATURED_LABS) {
+      featured.push(...pool.filter((m) => labOf(m.id).key === k && !ids.has(m.id)).slice(0, 2));
+    }
+    featured.forEach((m) => ids.add(m.id));
     return [
+      { title: "NEW THIS WEEK", rows: fresh },
       { title: "NEWEST FROM EACH LAB", rows: featured },
       { title: "ALL MODELS, NEWEST FIRST", rows: pool.filter((m) => !ids.has(m.id)) },
     ];
@@ -772,7 +786,19 @@ function ModelPicker({
           )
         )}
       </div>
-      <div className="picker-foot muted small">Price is an estimate for one game.</div>
+      <div className="picker-foot muted small">
+        Price is an estimate for one game.
+        {hiddenBySettings > 0 && (
+          <>
+            {" "}
+            {hiddenBySettings} more {hiddenBySettings === 1 ? "model is" : "models are"} hidden by your{" "}
+            <a href="https://openrouter.ai/settings/privacy" target="_blank" rel="noreferrer">
+              OpenRouter privacy settings
+            </a>
+            .
+          </>
+        )}
+      </div>
     </div>
   );
 }

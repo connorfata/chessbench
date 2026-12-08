@@ -1058,6 +1058,11 @@ p {
 
 .picker-foot {
   padding: 2px 6px 0;
+  line-height: 17px;
+}
+
+.picker-foot a {
+  color: var(--live-text);
 }
 
 .pad {

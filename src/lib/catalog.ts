@@ -1,3 +1,4 @@
+import { shortLabel } from "./match";
 import type { MatchRecord } from "./types";
 
 /** One OpenRouter model as the New match picker needs it. */
@@ -16,6 +17,56 @@ export interface CatalogModel {
    * there is some.
    */
   reasoning: boolean;
+}
+
+/** One entry from OpenRouter's GET /api/v1/models. */
+export interface RawModel {
+  id: string;
+  name?: string;
+  created?: number;
+  pricing?: { prompt?: string; completion?: string };
+  supported_parameters?: string[];
+  architecture?: { output_modalities?: string[] };
+}
+
+// OpenRouter's own routers pick a model per request, so they can't be rated. Its
+// unnamed preview models also live under openrouter/ and are kept.
+const ROUTER = /^openrouter\/(auto|fusion|pareto|free|bodybuilder)(-|$)/;
+
+/**
+ * Every OpenRouter model that can play: anything that answers in text. Only
+ * entries that aren't a separate model are dropped: "~" aliases for another model,
+ * routers, a ":variant" (":free", ":tee") when its base model is listed, and
+ * ":batch", which can't answer while a clock runs. Newest first.
+ */
+export function toCatalog(raw: RawModel[]): CatalogModel[] {
+  const ids = new Set(raw.map((m) => m.id));
+  return raw
+    .filter((m) => typeof m.id === "string" && m.id.length > 0)
+    .filter((m) => !m.id.startsWith("~") && !ROUTER.test(m.id))
+    .filter((m) => {
+      if (!m.id.includes(":")) return true;
+      const [base, variant] = m.id.split(":");
+      return variant !== "batch" && !ids.has(base);
+    })
+    .filter((m) => {
+      const out = m.architecture?.output_modalities;
+      return !out || out.length === 0 || out.includes("text");
+    })
+    .map((m) => ({
+      id: m.id,
+      label: shortLabel(m.name ?? m.id),
+      created: m.created ?? 0,
+      promptPrice: Math.max(0, Number(m.pricing?.prompt ?? 0) || 0),
+      completionPrice: Math.max(0, Number(m.pricing?.completion ?? 0) || 0),
+      reasoning: (m.supported_parameters ?? []).includes("reasoning"),
+    }))
+    .sort((a, b) => b.created - a.created);
+}
+
+/** Released in the last week (by OpenRouter's `created`). */
+export function isNewModel(m: Pick<CatalogModel, "created">, nowMs = Date.now()): boolean {
+  return m.created > 0 && nowMs / 1000 - m.created < 7 * 24 * 3600;
 }
 
 /**

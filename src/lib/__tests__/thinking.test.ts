@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { estimateGameCostUsd, formatUsd } from "@/lib/catalog";
+import { estimateGameCostUsd, formatUsd, isNewModel, toCatalog, type RawModel } from "@/lib/catalog";
 import { labOf } from "@/lib/labs";
 import { mentionedMoves, partialJsonString, tailParagraphs } from "@/lib/thinking";
 
@@ -63,5 +63,37 @@ describe("catalog helpers", () => {
     expect(labOf("anthropic/claude-fable-5.2")).toEqual({ key: "anthropic", name: "Anthropic", logo: "/logos/claude.svg" });
     expect(labOf("meta-llama/llama-4").key).toBe("meta");
     expect(labOf("sakana/foo")).toEqual({ key: "sakana", name: "Sakana", logo: null });
+  });
+});
+
+describe("toCatalog", () => {
+  const m = (id: string, extra: Partial<RawModel> = {}): RawModel => ({ id, name: `Lab: ${id}`, created: 1, ...extra });
+  const ids = (raw: RawModel[]) => toCatalog(raw).map((x) => x.id);
+
+  it("keeps every model that answers in text, including text + image and free-only launches", () => {
+    expect(
+      ids([
+        m("a/chat"),
+        m("g/omni", { architecture: { output_modalities: ["text", "image"] } }),
+        m("n/launch:free"),
+        m("x/painter", { architecture: { output_modalities: ["image"] } }),
+      ])
+    ).toEqual(["a/chat", "g/omni", "n/launch:free"]);
+  });
+  it("drops aliases, routers, batch and variants of a listed base model", () => {
+    expect(
+      ids([m("q/base"), m("q/base:free"), m("q/base:tee"), m("q/only:batch"), m("~q/latest"), m("openrouter/auto"), m("openrouter/fusion")])
+    ).toEqual(["q/base"]);
+  });
+  it("keeps OpenRouter's unnamed preview models", () => {
+    expect(ids([m("openrouter/quasar-alpha")])).toEqual(["openrouter/quasar-alpha"]);
+  });
+  it("sorts newest first, labels without the lab prefix, flags this week's models", () => {
+    const now = Date.UTC(2026, 11, 8) / 1000;
+    const cat = toCatalog([m("a/old", { created: now - 30 * 86400 }), m("a/new", { created: now - 3600, name: "Anthropic: Claude Next" })]);
+    expect(cat.map((x) => x.id)).toEqual(["a/new", "a/old"]);
+    expect(cat[0].label).toBe("Claude Next");
+    expect(isNewModel(cat[0], now * 1000)).toBe(true);
+    expect(isNewModel(cat[1], now * 1000)).toBe(false);
   });
 });

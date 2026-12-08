@@ -68,7 +68,21 @@ export function shortLabel(name: string): string {
   return afterColon.trim();
 }
 
-/** A 401/402/403 from the provider won't fix itself by asking again: stop the match. */
+/**
+ * Errors that won't fix themselves by asking again, so the match stops: a bad key
+ * (401/403), no credits (402), or no provider able to serve the model (404).
+ */
 export function isFatalProviderError(message: string): boolean {
-  return /HTTP 40[123]\b/.test(message) || /API key is required/i.test(message);
+  return /HTTP 40[1234]\b/.test(message) || /API key is required/i.test(message);
+}
+
+/** What to tell a person when a match stops on a provider error. */
+export function describeProviderError(message: string): string {
+  if (/data policy|guardrail|ZDR/i.test(message)) {
+    return "Your OpenRouter privacy settings block every provider of this model (free models usually keep prompts). Allow it in OpenRouter's privacy settings, or pick another model.";
+  }
+  if (/HTTP 404\b/.test(message)) return "OpenRouter has no provider serving this model right now. Pick another model.";
+  if (/HTTP 401\b|HTTP 403\b|API key is required/i.test(message)) return "OpenRouter didn't accept the key. Check it and try again.";
+  if (/HTTP 402\b/.test(message)) return "Your OpenRouter account is out of credits. Add credits and try again.";
+  return message;
 }

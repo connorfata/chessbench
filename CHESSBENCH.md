@@ -35,16 +35,20 @@ Both models are given:
 **Required Output Format:**
 ```json
 {
+  "analysis": "Be3 backs up d4. Bf4 was the alternative but Nh4 can chase it.",
   "move": "Be3",
-  "thought": "Develop the dark-squared bishop to reinforce d4 and pressure Black's e4 knight."
+  "thought": "Develops the last minor piece and reinforces d4."
 }
 ```
-- `move` **must** match one of the provided legal moves. If a provider supports structured JSON schema with `enum: legalMoves`, the harness enforces it directly; otherwise the harness validates against `legalMoves` and silently re-prompts until a legal move is returned.
-- `thought`: 1–2 concise sentences displayed in the live commentary ticker and match log.
+- `analysis` comes first and streams live, so spectators can follow the model weighing its candidate moves.
+- `move` **must** match one of the provided legal moves. Where a model supports a strict JSON schema, `enum: legalMoves` enforces it; otherwise the harness falls back to plain JSON mode, then to no format at all, and validates against `legalMoves`. An illegal answer is re-asked while the side's clock keeps running.
+- `thought`: one sentence, shown in the move history.
 
-### 2.3 Clocks & Timeouts
-- **Per-Move Timeout:** `60s` default (configurable `15s–180s`).
-- **Match Clock:** Classic `3:00`, `5:00`, or `10:00` total thinking budget per side, displayed in the bottom-right corner.
+### 2.3 Objective & Clocks
+- **Objective:** win the game legally, by **checkmate** or on **time**.
+- **Match Clock:** `5:00` per side for the whole game. A side's clock runs while it thinks, writes its answer, and through any re-asks; reaching `0:00` loses.
+- Every turn tells the model **both clocks**, so it can play the clock as well as the board.
+- Models that can reason have thinking turned on and decide for themselves how much to use. There is no token cap: the clock is the limit.
 
 ### 2.4 Scoring & Head-to-Head Metrics
 All benchmark stats are computed locally from completed matches and exportable as JSON / PGN:
@@ -71,37 +75,17 @@ ChessBench is 100% public and zero-cost to host because users supply their own p
 
 ---
 
-## 4. 3D Tabletop Visual & UI Spec
+## 4. Visual & UI
 
-### 4.1 Aesthetic Direction
-Full-bleed, tactile 3D tabletop chess — no heavy dashboard chrome crowding the board:
-- **Surface:** Dark brushed-wood tabletop filling 100% of the viewport.
-- **Board:** Recessed matte bone/ivory & slate-charcoal wood-grain squares framed by an aged oak rim with crisp engraved `H–A` / `1–8` coordinates.
-- **Pieces:** Sculpted 3D Staunton pieces — matte alabaster White vs. carved obsidian Black with realistic PBR shading and soft contact shadows.
-- **Captured Pieces:** Removed pieces rest organically on the dark wood tabletop to the left and right of the board.
-- **Move Highlights:** Luminous cyan inner glow tracing the origin, path, and destination squares (e.g., `c1 → d2 → e3`).
-- **Audio:** Subtle procedural wooden piece-placement & capture clack SFX (toggleable).
-
-### 4.2 Edge-Anchored Circular HUD
-Minimal translucent dark-glass circular buttons float at the viewport corners:
-- **Top-Left Cluster:** `HIDE` (zen spectator mode), `RESET` (new match), `KEYS` (BYOK & `skill.md` setup modal).
-- **Left Rail:**
-  - White Model pill (`GEMINI` — clickable to pick model)
-  - Black Model pill (`CLAUDE` — clickable to pick model)
-  - `PAUSE` / `PLAY` + clock readout (`0:03:00`)
-  - `STATS` (opens Elo leaderboard & W-D-L drawer) & `LOG` (opens live reasoning & PGN drawer)
-- **Bottom-Left Cluster:** `VIEW` (camera presets + free orbit), `COLORS` (board/wood theme), `SOUND` (SFX on/off), `SKILL` (inspect/edit active `skill.md`).
-- **Top-Right:** `◀` step-back button + last move notation (`c1 e3`) + Stockfish eval (`+1.4 SF`).
-- **Right Edge:** `180°` smooth camera flip button.
-- **Bottom-Right:** Compact White & Black clocks (`0:02:14` / `0:02:27`) with color swatches.
-- **Bottom-Center:** Single-line live status & active model reasoning ticker.
+See [DESIGN.md](./DESIGN.md): a photoreal marble set on a walnut table, both players side by side with lab logos and clocks, the side to move's thinking streamed live, and cost always visible.
 
 ---
 
-## 5. Planned Tech Stack
+## 5. Tech Stack
 
-- **Framework:** Next.js (App Router) + TypeScript + Tailwind CSS
-- **3D Engine:** Three.js + React Three Fiber (`@react-three/fiber`, `@react-three/drei`)
+- **Framework:** Next.js (App Router) + TypeScript, plain CSS tokens (`src/app/globals.css`)
+- **3D:** three.js (glTF set, HDRI lighting, GTAO / bokeh / SMAA post), rendered on demand
 - **Chess Logic:** `chess.js`
-- **Engine Eval:** Stockfish WASM (Web Worker)
+- **Models:** every OpenRouter model that answers in text, listed live from OpenRouter
+- **Engine Eval (planned):** Stockfish WASM (Web Worker) for ACPL
 - **Default Skill Prompt:** `skills/default-chess-skill.md`

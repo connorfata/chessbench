@@ -24,6 +24,6 @@ npm run typecheck
 ```
 
 ## Docs
-- [CHESSBENCH.md](./CHESSBENCH.md) — Full rules, BYOK architecture, and 3D UI spec
+- [CHESSBENCH.md](./CHESSBENCH.md) — Full rules and BYOK architecture
+- [DESIGN.md](./DESIGN.md) — Design principles, typography, palette, scene
 - [skills/default-chess-skill.md](./skills/default-chess-skill.md) — Canonical shared skill prompt
-- [FRONTEND_HANDOFF.md](./FRONTEND_HANDOFF.md) — Complete API & 3D UI handoff contract

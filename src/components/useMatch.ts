@@ -5,6 +5,7 @@ import { STARTING_FEN } from "@/lib/chess-engine";
 import { buildLeaderboard } from "@/lib/elo";
 import {
   buildMatchRecord,
+  describeProviderError,
   freshClocks,
   isFatalProviderError,
   other,
@@ -311,7 +312,7 @@ export function useMatch(apiKey: string) {
 
         const message = (body as { error?: string }).error ?? `HTTP ${res.status}`;
         if (res.status !== 502 || isFatalProviderError(message)) {
-          setState((s) => ({ ...s, phase: "idle", error: message, retry: null, live: null }));
+          setState((s) => ({ ...s, phase: "idle", error: describeProviderError(message), retry: null, live: null }));
           token.current += 1;
           return;
         }

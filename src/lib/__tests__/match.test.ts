@@ -5,6 +5,7 @@ import {
   buildMatchRecord,
   formatClock,
   freshClocks,
+  describeProviderError,
   isFatalProviderError,
   shortLabel,
   spend,
@@ -64,5 +65,19 @@ describe("helpers", () => {
     expect(isFatalProviderError("Provider HTTP 402: insufficient credits")).toBe(true);
     expect(isFatalProviderError("Provider HTTP 429: slow down")).toBe(false);
     expect(isFatalProviderError("Provider HTTP 503: overloaded")).toBe(false);
+  });
+});
+
+describe("provider errors", () => {
+  it("stops the match when no provider can serve the model", () => {
+    expect(isFatalProviderError("Provider HTTP 404: 0 endpoints out of 1 requested are available")).toBe(true);
+    expect(isFatalProviderError("Provider HTTP 429: rate limited")).toBe(false);
+    expect(isFatalProviderError("Provider HTTP 500: upstream")).toBe(false);
+  });
+  it("explains it in plain words", () => {
+    expect(describeProviderError("Provider HTTP 404: ... matching your guardrail restrictions and data policy ...")).toMatch(/privacy settings/);
+    expect(describeProviderError("Provider HTTP 404: No endpoints found")).toMatch(/no provider serving this model/);
+    expect(describeProviderError("Provider HTTP 402: insufficient")).toMatch(/out of credits/);
+    expect(describeProviderError("something else")).toBe("something else");
   });
 });

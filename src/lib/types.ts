@@ -99,13 +99,6 @@ export interface IllegalMoveResponse {
   telemetry: MoveTelemetry;
 }
 
-export interface OpenRouterModel {
-  id: string;
-  name: string;
-  /** Unix seconds; newest first in /api/models. */
-  created: number;
-}
-
 export interface ModelPreset {
   id: string;
   label: string;
